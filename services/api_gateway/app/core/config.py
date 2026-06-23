@@ -1,0 +1,22 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    app_env: str = "dev"
+    app_name: str = "markjanebot-api"
+
+    customer_bot_token: str
+    admin_bot_token: str
+
+    customer_webhook_secret: str
+    admin_webhook_secret: str
+
+    miniapp_allowed_origin: str = "http://localhost:5173"
+
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+settings = Settings()
