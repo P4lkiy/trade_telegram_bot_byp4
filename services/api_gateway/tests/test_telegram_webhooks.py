@@ -58,3 +58,13 @@ def test_customer_webhook_rejects_wrong_path_secret() -> None:
     )
 
     assert response.status_code == 403
+
+
+def test_admin_webhook_rejects_wrong_path_secret() -> None:
+    response = client.post(
+        "/webhooks/telegram/admin/wrong",
+        headers={"X-Telegram-Bot-Api-Secret-Token": settings.admin_webhook_secret},
+        json={"update_id": 1},
+    )
+
+    assert response.status_code == 403
