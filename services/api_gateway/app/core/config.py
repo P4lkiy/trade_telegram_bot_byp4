@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
 class Settings(BaseSettings):
     app_env: str = "dev"
     app_name: str = "markjanebot-api"
@@ -9,6 +10,9 @@ class Settings(BaseSettings):
 
     customer_webhook_secret: str
     admin_webhook_secret: str
+
+    customer_webhook_path_secret: str
+    admin_webhook_path_secret: str
 
     miniapp_allowed_origin: str = "http://localhost:5173"
 
