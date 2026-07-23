@@ -15,8 +15,20 @@ def mask_secret(value: str, visible_chars: int = 6) -> str:
     return f"{value[:visible_chars]}..."
 
 
+def mask_webhook_url(value: str) -> str:
+    base_url, separator, _ = value.rpartition("/")
+
+    if not separator:
+        return "***"
+
+    return f"{base_url}/***"
+
+
 def mask_payload(payload: dict[str, Any]) -> dict[str, Any]:
     masked_payload = payload.copy()
+
+    if "url" in masked_payload:
+        masked_payload["url"] = mask_webhook_url(str(masked_payload["url"]))
 
     if "secret_token" in masked_payload:
         masked_payload["secret_token"] = mask_secret(
@@ -48,7 +60,7 @@ def main() -> None:
     parser.add_argument(
         "--show-secret",
         action="store_true",
-        help="Print secret_token without masking. Use only locally.",
+        help="Print webhook secrets without masking. Use only locally.",
     )
 
     args = parser.parse_args()
