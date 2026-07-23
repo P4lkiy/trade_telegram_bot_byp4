@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     admin_webhook_path_secret: str
 
     miniapp_allowed_origin: str = "http://localhost:5173"
+    miniapp_session_secret: str
+    miniapp_session_ttl_seconds: int = 900
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../../.env"),
