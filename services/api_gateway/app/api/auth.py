@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.security.session import create_miniapp_session_token
 from app.security.telegram_init_data import (
     TelegramInitDataError,
     validate_telegram_init_data,
@@ -19,6 +20,8 @@ class TelegramMiniAppAuthResponse(BaseModel):
     telegram_user_id: int
     first_name: str | None = None
     username: str | None = None
+    session_token: str
+    expires_in_seconds: int
 
 
 @router.post(
@@ -40,8 +43,16 @@ async def authenticate_telegram_miniapp(
             detail="Invalid Telegram Mini App data",
         ) from error
 
+    session_token = create_miniapp_session_token(
+        telegram_user_id=validated_data.user["id"],
+        secret=settings.miniapp_session_secret,
+        ttl_seconds=settings.miniapp_session_ttl_seconds,
+    )
+
     return TelegramMiniAppAuthResponse(
         telegram_user_id=validated_data.user["id"],
         first_name=validated_data.user.get("first_name"),
         username=validated_data.user.get("username"),
+        session_token=session_token,
+        expires_in_seconds=settings.miniapp_session_ttl_seconds,
     )

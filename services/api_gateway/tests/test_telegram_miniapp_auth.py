@@ -3,6 +3,7 @@ import time
 from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
+from app.security.session import validate_miniapp_session_token
 
 from app.core.config import settings
 from app.main import app
@@ -43,11 +44,20 @@ def test_authenticate_telegram_miniapp_accepts_valid_init_data() -> None:
     )
 
     assert response.status_code == 200
-    assert response.json() == {
-        "telegram_user_id": 123,
-        "first_name": "Mark",
-        "username": "mark",
-    }
+
+    payload = response.json()
+
+    assert payload["telegram_user_id"] == 123
+    assert payload["first_name"] == "Mark"
+    assert payload["username"] == "mark"
+    assert payload["expires_in_seconds"] == settings.miniapp_session_ttl_seconds
+
+    session = validate_miniapp_session_token(
+        token=payload["session_token"],
+        secret=settings.miniapp_session_secret,
+    )
+
+    assert session.telegram_user_id == 123
 
 
 def test_authenticate_telegram_miniapp_rejects_tampered_init_data() -> None:
