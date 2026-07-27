@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     miniapp_session_secret: str
     miniapp_session_ttl_seconds: int = 900
 
+    database_url: str
+
     model_config = SettingsConfigDict(
         env_file=(".env", "../../.env"),
         env_file_encoding="utf-8",
