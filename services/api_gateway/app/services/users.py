@@ -1,4 +1,4 @@
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,3 +38,15 @@ async def upsert_telegram_user(
     )
 
     return result.scalar_one()
+
+
+async def get_user_by_telegram_user_id(
+    session: AsyncSession,
+    telegram_user_id: int,
+) -> User | None:
+    statement = select(User).where(
+        User.telegram_user_id == telegram_user_id,
+    )
+    result = await session.execute(statement)
+
+    return result.scalar_one_or_none()

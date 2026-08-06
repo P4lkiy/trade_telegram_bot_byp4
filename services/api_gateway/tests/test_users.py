@@ -3,7 +3,7 @@ from secrets import randbelow
 
 from app.db.models.user import AccessStatus
 from app.db.session import async_session_factory, engine
-from app.services.users import upsert_telegram_user
+from app.services.users import upsert_telegram_user, get_user_by_telegram_user_id
 
 
 def test_upsert_telegram_user_creates_then_updates_profile() -> None:
@@ -31,6 +31,14 @@ def test_upsert_telegram_user_creates_then_updates_profile() -> None:
                         last_name="Jane",
                         language_code="en",
                     )
+
+                    found_user = await get_user_by_telegram_user_id(
+                        session=session,
+                        telegram_user_id=telegram_user_id,
+                    )
+
+                    assert found_user is not None
+                    assert found_user.id == created_id
 
                     assert updated.id == created_id
                     assert updated.telegram_username == "mark_updated"
