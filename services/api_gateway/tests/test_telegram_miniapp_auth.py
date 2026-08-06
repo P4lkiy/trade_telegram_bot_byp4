@@ -8,7 +8,7 @@ from app.api import auth as auth_api
 from app.db.session import get_db_session
 from fastapi.testclient import TestClient
 from app.security.session import validate_miniapp_session_token
-
+from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import settings
 from app.main import app
 from app.security.telegram_init_data import (
@@ -121,3 +121,21 @@ def test_authenticate_telegram_miniapp_requires_init_data() -> None:
     response = client.post("/auth/telegram-miniapp", json={})
 
     assert response.status_code == 422
+
+
+def test_authenticate_telegram_miniapp_returns_503_when_user_upsert_fails(
+    fake_db_session: tuple[FakeDbSession, AsyncMock],
+) -> None:
+    db_session, upsert = fake_db_session
+    upsert.side_effect = SQLAlchemyError("Database unavailable")
+
+    response = client.post(
+        "/auth/telegram-miniapp",
+        json={"init_data": build_valid_init_data()},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service temporarily unavailable"}
+    upsert.assert_awaited_once()
+    db_session.commit.assert_not_awaited()
+    db_session.rollback.assert_awaited_once_with()
