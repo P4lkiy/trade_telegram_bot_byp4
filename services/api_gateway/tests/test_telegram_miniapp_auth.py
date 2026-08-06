@@ -1,7 +1,11 @@
 import json
 import time
 from urllib.parse import urlencode
+from unittest.mock import AsyncMock
+import pytest
 
+from app.api import auth as auth_api
+from app.db.session import get_db_session
 from fastapi.testclient import TestClient
 from app.security.session import validate_miniapp_session_token
 
@@ -14,6 +18,31 @@ from app.security.telegram_init_data import (
 
 
 client = TestClient(app)
+
+
+class FakeDbSession:
+    def __init__(self) -> None:
+        self.commit = AsyncMock()
+        self.rollback = AsyncMock()
+
+
+@pytest.fixture
+def fake_db_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[FakeDbSession, AsyncMock]:
+    db_session = FakeDbSession()
+    upsert = AsyncMock()
+
+    async def override_get_db_session():
+        yield db_session
+
+    monkeypatch.setattr(auth_api, "upsert_telegram_user", upsert)
+    app.dependency_overrides[get_db_session] = override_get_db_session
+
+    try:
+        yield db_session, upsert
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
 
 
 def build_valid_init_data() -> str:
@@ -37,7 +66,10 @@ def build_valid_init_data() -> str:
     return urlencode(data)
 
 
-def test_authenticate_telegram_miniapp_accepts_valid_init_data() -> None:
+def test_authenticate_telegram_miniapp_accepts_valid_init_data(
+    fake_db_session: tuple[FakeDbSession, AsyncMock],
+) -> None:
+    db_session, upsert = fake_db_session
     response = client.post(
         "/auth/telegram-miniapp",
         json={"init_data": build_valid_init_data()},
@@ -58,6 +90,16 @@ def test_authenticate_telegram_miniapp_accepts_valid_init_data() -> None:
     )
 
     assert session.telegram_user_id == 123
+    upsert.assert_awaited_once_with(
+        session=db_session,
+        telegram_user_id=123,
+        telegram_username="mark",
+        first_name="Mark",
+        last_name=None,
+        language_code=None,
+    )
+    db_session.commit.assert_awaited_once_with()
+    db_session.rollback.assert_not_awaited()
 
 
 def test_authenticate_telegram_miniapp_rejects_tampered_init_data() -> None:
