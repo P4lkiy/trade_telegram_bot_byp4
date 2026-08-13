@@ -21,8 +21,8 @@
 ### Telegram-боты
 
 - Фреймворк: `aiogram 3.x`.
-- Актуальная стабильная версия на 2026-06-23: `aiogram 3.29.0`, релиз 2026-06-14, Python `>=3.10`, поддержка Telegram Bot API `10.1`.
-- Важная оговорка: у aiogram я не вижу отдельной публичной LTS-линейки. Поэтому стратегия такая: пинить стабильную 3.x-версию, например `aiogram>=3.29,<3.30`, обновлять планово после тестов.
+- Актуальная стабильная версия на 2026-08-13: `aiogram 3.30.0`, релиз 2026-07-17, Python `>=3.10`, поддержка Telegram Bot API `10.2`.
+- Важная оговорка: у aiogram нет отдельной публичной LTS-линейки. Поэтому стратегия такая: пинить стабильную 3.x-версию, например `aiogram>=3.30,<3.31`, и обновлять планово после тестов.
 - Production-режим Telegram updates: `webhook`.
 - Development-режим: можно использовать `polling`, чтобы быстрее отлаживать.
 - FSM/сессии ботов: `RedisStorage` или совместимое Redis-хранилище. Не хранить важное состояние в памяти процесса.
@@ -412,11 +412,11 @@ sequenceDiagram
 - Делать TTL и лимит использований.
 - Привязывать код к Telegram user id при первом успешном использовании.
 - Разделять статусы:
-  - `no_access`
-  - `code_activated`
-  - `age_pending`
-  - `age_verified`
-  - `blocked`
+    - `no_access`
+    - `code_activated`
+    - `age_pending`
+    - `age_verified`
+    - `blocked`
 - Заказы разрешать только при `age_verified`.
 - Отдельно логировать все попытки ввода кодов.
 
@@ -429,9 +429,9 @@ sequenceDiagram
 - При первом входе показать age gate и предупреждение, что товар доступен только совершеннолетним по правилам региона.
 - До заказа требовать статус `age_verified`.
 - Варианты проверки:
-  - ручная проверка админом;
-  - интеграция с KYC/age verification провайдером;
-  - проверка документа при самовывозе/доставке с фиксацией результата.
+    - ручная проверка админом;
+    - интеграция с KYC/age verification провайдером;
+    - проверка документа при самовывозе/доставке с фиксацией результата.
 - Не хранить лишние сканы документов без необходимости.
 - Если документы все же нужны, хранить минимально, шифровать, ограничить доступ и настроить срок удаления.
 - Доставка должна включать проверку возраста получателя, если это требуется законом.
@@ -466,11 +466,11 @@ sequenceDiagram
 - JWT/session token с коротким TTL.
 - RBAC для admin endpoints.
 - Rate limit:
-  - ввод кода;
-  - auth;
-  - checkout;
-  - payment creation;
-  - admin actions.
+    - ввод кода;
+    - auth;
+    - checkout;
+    - payment creation;
+    - admin actions.
 - Idempotency key для создания заказа и платежа.
 - SQL-инъекции закрываются ORM/параметризованными запросами.
 - Все входные данные валидировать Pydantic-схемами.
@@ -489,10 +489,10 @@ sequenceDiagram
 
 - Allowlist Telegram user id.
 - Отдельные роли:
-  - `owner`
-  - `manager`
-  - `operator`
-  - `viewer`
+    - `owner`
+    - `manager`
+    - `operator`
+    - `viewer`
 - Ограничить критичные команды только `owner`.
 - Для выдачи кодов хранить причину/комментарий.
 - Для блокировок, возвратов и отмен оплаченных заказов требовать inline-confirmation.
@@ -934,8 +934,8 @@ sequenceDiagram
 
 Самый безопасный и быстрый MVP:
 
-1. `Customer Bot` на aiogram 3.29.x, локально polling, production webhook.
-2. `Admin Bot` на aiogram 3.29.x, отдельный token и allowlist.
+1. `Customer Bot` на aiogram 3.30.x, локально polling, production webhook.
+2. `Admin Bot` на aiogram 3.30.x, отдельный token и allowlist.
 3. `FastAPI backend` как независимый backend слой.
 4. PostgreSQL + Redis/Valkey.
 5. React + TypeScript + Vite для Mini App.
@@ -950,7 +950,7 @@ sequenceDiagram
 - FastAPI на PyPI: https://pypi.org/project/fastapi/  
   Проверено: версия `0.138.0`, релиз 2026-06-20, Python `>=3.10`.
 - aiogram на PyPI: https://pypi.org/project/aiogram/  
-  Проверено: версия `3.29.0`, релиз 2026-06-14, Python `>=3.10`.
+  Проверено: версия `3.30.0`, релиз 2026-07-17, Python `>=3.10`.
 - Telegram Mini Apps: https://core.telegram.org/bots/webapps  
   Использовано: Mini App launch modes, `telegram-web-app.js`, `initData`, предупреждение не доверять `initDataUnsafe`, HMAC validation.
 - Telegram Bot API `setWebhook`: https://core.telegram.org/bots/api#setwebhook  
