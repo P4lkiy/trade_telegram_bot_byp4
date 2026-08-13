@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     miniapp_session_secret: str
     miniapp_session_ttl_seconds: int = 900
 
+    access_code_hmac_secret: str
+
     database_url: str
 
     model_config = SettingsConfigDict(
