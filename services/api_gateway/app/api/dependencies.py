@@ -1,4 +1,5 @@
 import hmac
+from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import (
@@ -6,13 +7,18 @@ from fastapi.security import (
     HTTPAuthorizationCredentials,
     HTTPBearer,
 )
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.db.models.user import AccessStatus, User
+from app.db.session import get_db_session
 from app.security.session import (
     MiniAppSession,
     MiniAppSessionError,
     validate_miniapp_session_token,
 )
+from app.services.users import get_user_by_telegram_user_id
 
 bearer_scheme = HTTPBearer(auto_error=False)
 admin_bot_internal_secret_scheme = APIKeyHeader(
@@ -45,13 +51,49 @@ def get_current_miniapp_session(
         ) from error
 
 
+async def get_current_activated_user(
+    miniapp_session: Annotated[
+        MiniAppSession,
+        Depends(get_current_miniapp_session),
+    ],
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> User:
+    try:
+        user = await get_user_by_telegram_user_id(
+            session=db_session,
+            telegram_user_id=miniapp_session.telegram_user_id,
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if user.access_status is not AccessStatus.CODE_ACTIVATED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied",
+        )
+
+    return user
+
+
 def require_admin_bot_internal_auth(
     provided_secret: str | None = Depends(admin_bot_internal_secret_scheme),
 ) -> None:
     expected_secret = settings.admin_bot_internal_api_secret.get_secret_value()
 
     if provided_secret is None or not hmac.compare_digest(
-        provided_secret, expected_secret
+        provided_secret,
+        expected_secret,
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
