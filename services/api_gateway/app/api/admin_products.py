@@ -1,0 +1,178 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import require_admin_bot_internal_auth
+from app.db.session import get_db_session
+from app.services.products import (
+    NewProduct,
+    NewProductImage,
+    NewProductVariant,
+    create_product_with_variant,
+)
+
+router = APIRouter(
+    prefix="/internal/admin/products",
+    tags=["internal-admin-products"],
+    dependencies=[Depends(require_admin_bot_internal_auth)],
+)
+
+
+class CreateProductImageRequest(BaseModel):
+    image_url: HttpUrl = Field(max_length=2048)
+    sort_order: int = Field(default=0, ge=0)
+
+
+class CreateProductVariantRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    sku: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=256)
+    price_amount: int = Field(gt=0)
+    cost_amount: int = Field(ge=0)
+    stock_quantity: int = Field(ge=0)
+    currency: str = Field(
+        default="EUR",
+        min_length=3,
+        max_length=3,
+        pattern=r"^[A-Z]{3}$",
+    )
+    is_active: bool = True
+    images: list[CreateProductImageRequest] = Field(min_length=1)
+
+
+class CreateProductRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    slug: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    )
+    title: str = Field(min_length=1, max_length=256)
+    description: str | None = Field(default=None, max_length=5000)
+    sort_order: int = Field(default=0, ge=0)
+    is_active: bool = True
+    images: list[CreateProductImageRequest] = Field(min_length=1)
+    variant: CreateProductVariantRequest
+
+
+class ProductResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    slug: str
+    title: str
+    description: str | None
+    sort_order: int
+    is_active: bool
+
+
+class ProductVariantResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    product_id: UUID
+    sku: str
+    title: str
+    price_amount: int
+    cost_amount: int
+    currency: str
+    stock_quantity: int
+    is_active: bool
+
+
+class ProductImageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    image_url: str
+    sort_order: int
+
+
+class CreateProductResponse(BaseModel):
+    product: ProductResponse
+    variant: ProductVariantResponse
+    product_images: list[ProductImageResponse]
+    variant_images: list[ProductImageResponse]
+
+
+@router.post(
+    "",
+    response_model=CreateProductResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_product(
+    payload: CreateProductRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> CreateProductResponse:
+    try:
+        created = await create_product_with_variant(
+            session=db_session,
+            product_data=NewProduct(
+                slug=payload.slug,
+                title=payload.title,
+                description=payload.description,
+                images=tuple(
+                    NewProductImage(
+                        image_url=str(image.image_url),
+                        sort_order=image.sort_order,
+                    )
+                    for image in payload.images
+                ),
+                sort_order=payload.sort_order,
+                is_active=payload.is_active,
+            ),
+            variant_data=NewProductVariant(
+                sku=payload.variant.sku,
+                title=payload.variant.title,
+                price_amount=payload.variant.price_amount,
+                cost_amount=payload.variant.cost_amount,
+                stock_quantity=payload.variant.stock_quantity,
+                images=tuple(
+                    NewProductImage(
+                        image_url=str(image.image_url),
+                        sort_order=image.sort_order,
+                    )
+                    for image in payload.variant.images
+                ),
+                currency=payload.variant.currency,
+                is_active=payload.variant.is_active,
+            ),
+        )
+        await db_session.commit()
+    except ValueError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid product data",
+        ) from error
+    except IntegrityError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Product slug or variant SKU already exists",
+        ) from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return CreateProductResponse(
+        product=ProductResponse.model_validate(created.product),
+        variant=ProductVariantResponse.model_validate(created.variant),
+        product_images=[
+            ProductImageResponse.model_validate(image)
+            for image in created.product_images
+        ],
+        variant_images=[
+            ProductImageResponse.model_validate(image)
+            for image in created.variant_images
+        ],
+    )
