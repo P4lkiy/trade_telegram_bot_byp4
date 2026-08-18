@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     app_env: str = "dev"
     admin_bot_token: SecretStr
     admin_telegram_user_ids: frozenset[int]
+    admin_bot_internal_api_secret: SecretStr
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../../.env"),
@@ -26,6 +27,19 @@ class Settings(BaseSettings):
 
         if any(user_id <= 0 for user_id in value):
             raise ValueError("Admin Telegram user IDs must be positive")
+
+        return value
+
+    @field_validator("admin_bot_internal_api_secret")
+    @classmethod
+    def validate_admin_bot_internal_api_secret(
+        cls,
+        value: SecretStr,
+    ) -> SecretStr:
+        if len(value.get_secret_value()) < 32:
+            raise ValueError(
+                "Admin Bot internal API secret must be at least 32 characters"
+            )
 
         return value
 

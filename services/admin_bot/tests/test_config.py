@@ -3,11 +3,25 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 
+TEST_INTERNAL_API_SECRET = "test-admin-bot-internal-secret-123456"
 
-def test_settings_loads_admin_allowlist_from_env_file(tmp_path) -> None:
+
+def test_settings_loads_admin_allowlist_from_env_file(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for variable_name in (
+        "ADMIN_BOT_TOKEN",
+        "ADMIN_TELEGRAM_USER_IDS",
+        "ADMIN_BOT_INTERNAL_API_SECRET",
+    ):
+        monkeypatch.delenv(variable_name, raising=False)
+
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "ADMIN_BOT_TOKEN=test-token\nADMIN_TELEGRAM_USER_IDS=[123, 456]\n",
+        "ADMIN_BOT_TOKEN=test-token\n"
+        "ADMIN_TELEGRAM_USER_IDS=[123, 456]\n"
+        f"ADMIN_BOT_INTERNAL_API_SECRET={TEST_INTERNAL_API_SECRET}\n",
         encoding="utf-8",
     )
 
@@ -15,6 +29,10 @@ def test_settings_loads_admin_allowlist_from_env_file(tmp_path) -> None:
 
     assert settings.admin_bot_token.get_secret_value() == "test-token"
     assert settings.admin_telegram_user_ids == frozenset({123, 456})
+    assert (
+        settings.admin_bot_internal_api_secret.get_secret_value()
+        == TEST_INTERNAL_API_SECRET
+    )
 
 
 @pytest.mark.parametrize("admin_telegram_user_ids", [[], [0], [-1]])
@@ -25,4 +43,14 @@ def test_settings_rejects_invalid_admin_allowlist(
         Settings(
             admin_bot_token="test-token",
             admin_telegram_user_ids=admin_telegram_user_ids,
+            admin_bot_internal_api_secret=TEST_INTERNAL_API_SECRET,
+        )
+
+
+def test_settings_rejects_short_internal_api_secret() -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            admin_bot_token="test-token",
+            admin_telegram_user_ids=[123],
+            admin_bot_internal_api_secret="too-short",
         )

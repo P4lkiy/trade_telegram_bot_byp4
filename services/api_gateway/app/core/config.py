@@ -1,3 +1,4 @@
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,6 +9,7 @@ class Settings(BaseSettings):
 
     customer_bot_token: str
     admin_bot_token: str
+    admin_bot_internal_api_secret: SecretStr
 
     customer_webhook_secret: str
     admin_webhook_secret: str
@@ -22,6 +24,19 @@ class Settings(BaseSettings):
     access_code_hmac_secret: str
 
     database_url: str
+
+    @field_validator("admin_bot_internal_api_secret")
+    @classmethod
+    def validate_admin_bot_internal_api_secret(
+        cls,
+        value: SecretStr,
+    ) -> SecretStr:
+        if len(value.get_secret_value()) < 32:
+            raise ValueError(
+                "Admin Bot internal API secret must be at least 32 characters"
+            )
+
+        return value
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../../.env"),
