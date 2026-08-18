@@ -119,3 +119,51 @@ class ProductVariant(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class ProductImage(Base):
+    __tablename__ = "product_images"
+    __table_args__ = (
+        CheckConstraint(
+            "(product_id IS NOT NULL) <> (product_variant_id IS NOT NULL)",
+            name="product_image_has_exactly_one_owner",
+        ),
+        CheckConstraint(
+            "length(image_url) > 0",
+            name="product_image_url_not_empty",
+        ),
+        CheckConstraint(
+            "sort_order >= 0",
+            name="product_image_sort_order_non_negative",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    product_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    product_variant_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("product_variants.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    image_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    sort_order: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
