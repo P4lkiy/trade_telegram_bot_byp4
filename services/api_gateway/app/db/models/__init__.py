@@ -3,6 +3,8 @@ from app.db.models.access_code import AccessCode
 from app.db.models.product import Product, ProductImage, ProductVariant
 from app.db.models.user import User
 from app.db.models.cart import Cart, CartItem
+from app.db.models.delivery import Delivery, DeliveryMethod
+from app.db.models.order import Order, OrderItem
 
 metadata = Base.metadata
 
@@ -16,4 +18,8 @@ __all__ = [
     "metadata",
     "Cart",
     "CartItem",
+    "Delivery",
+    "DeliveryMethod",
+    "Order",
+    "OrderItem",
 ]

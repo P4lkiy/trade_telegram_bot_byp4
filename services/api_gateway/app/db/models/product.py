@@ -75,6 +75,14 @@ class ProductVariant(Base):
             "stock_quantity >= 0",
             name="product_variant_stock_quantity_non_negative",
         ),
+        CheckConstraint(
+            "reserved_quantity >= 0",
+            name="product_variant_reserved_quantity_non_negative",
+        ),
+        CheckConstraint(
+            "reserved_quantity <= stock_quantity",
+            name="product_variant_reserved_quantity_not_above_stock",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -101,6 +109,11 @@ class ProductVariant(Base):
         server_default="EUR",
     )
     stock_quantity: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+    )
+    reserved_quantity: Mapped[int] = mapped_column(
         Integer,
         default=0,
         server_default="0",
