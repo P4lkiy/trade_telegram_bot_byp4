@@ -7,6 +7,7 @@ from app.api.me import router as me_router
 from app.api.webhooks import router as webhooks_router
 from app.api.admin_access_codes import router as admin_access_codes_router
 from app.api.catalog import router as catalog_router
+from app.api.carts import router as carts_router
 from app.core.config import settings
 
 app = FastAPI(title=settings.app_name)
@@ -17,6 +18,7 @@ app.include_router(access_codes_router)
 app.include_router(admin_products_router)
 app.include_router(admin_access_codes_router)
 app.include_router(catalog_router)
+app.include_router(carts_router)
 
 
 @app.get("/health")
