@@ -14,6 +14,7 @@ def test_settings_loads_admin_allowlist_from_env_file(
         "ADMIN_BOT_TOKEN",
         "ADMIN_TELEGRAM_USER_IDS",
         "ADMIN_BOT_INTERNAL_API_SECRET",
+        "API_GATEWAY_BASE_URL",
     ):
         monkeypatch.delenv(variable_name, raising=False)
 
@@ -21,7 +22,8 @@ def test_settings_loads_admin_allowlist_from_env_file(
     env_file.write_text(
         "ADMIN_BOT_TOKEN=test-token\n"
         "ADMIN_TELEGRAM_USER_IDS=[123, 456]\n"
-        f"ADMIN_BOT_INTERNAL_API_SECRET={TEST_INTERNAL_API_SECRET}\n",
+        f"ADMIN_BOT_INTERNAL_API_SECRET={TEST_INTERNAL_API_SECRET}\n"
+        "API_GATEWAY_BASE_URL=http://api.local:8000\n",
         encoding="utf-8",
     )
 
@@ -33,6 +35,7 @@ def test_settings_loads_admin_allowlist_from_env_file(
         settings.admin_bot_internal_api_secret.get_secret_value()
         == TEST_INTERNAL_API_SECRET
     )
+    assert settings.api_gateway_base_url == "http://api.local:8000"
 
 
 @pytest.mark.parametrize("admin_telegram_user_ids", [[], [0], [-1]])

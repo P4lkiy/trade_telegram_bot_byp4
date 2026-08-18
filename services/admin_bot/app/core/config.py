@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     admin_bot_token: SecretStr
     admin_telegram_user_ids: frozenset[int]
     admin_bot_internal_api_secret: SecretStr
+    api_gateway_base_url: str = "http://127.0.0.1:8000"
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../../.env"),
