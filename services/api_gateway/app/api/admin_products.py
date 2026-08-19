@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,10 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import require_admin_bot_internal_auth
 from app.db.session import get_db_session
 from app.services.products import (
+    AdminProduct,
+    AdminProductImage,
+    AdminProductVariant,
     NewProduct,
     NewProductImage,
     NewProductVariant,
     create_product_with_variant,
+    get_admin_product_by_id,
+    list_admin_products,
 )
 
 router = APIRouter(
@@ -99,6 +104,140 @@ class CreateProductResponse(BaseModel):
     variant: ProductVariantResponse
     product_images: list[ProductImageResponse]
     variant_images: list[ProductImageResponse]
+
+
+class AdminProductVariantResponse(BaseModel):
+    id: UUID
+    product_id: UUID
+    sku: str
+    title: str
+    price_amount: int
+    cost_amount: int
+    currency: str
+    stock_quantity: int
+    reserved_quantity: int
+    available_quantity: int
+    is_active: bool
+    images: list[ProductImageResponse]
+
+
+class AdminProductResponse(BaseModel):
+    id: UUID
+    slug: str
+    title: str
+    description: str | None
+    sort_order: int
+    is_active: bool
+    images: list[ProductImageResponse]
+    variants: list[AdminProductVariantResponse]
+
+
+class AdminProductsResponse(BaseModel):
+    items: list[AdminProductResponse]
+    limit: int
+    offset: int
+
+
+def build_admin_product_image_response(
+    image: AdminProductImage,
+) -> ProductImageResponse:
+    return ProductImageResponse(
+        id=image.id,
+        image_url=image.image_url,
+        sort_order=image.sort_order,
+    )
+
+
+def build_admin_product_variant_response(
+    variant: AdminProductVariant,
+) -> AdminProductVariantResponse:
+    return AdminProductVariantResponse(
+        id=variant.id,
+        product_id=variant.product_id,
+        sku=variant.sku,
+        title=variant.title,
+        price_amount=variant.price_amount,
+        cost_amount=variant.cost_amount,
+        currency=variant.currency,
+        stock_quantity=variant.stock_quantity,
+        reserved_quantity=variant.reserved_quantity,
+        available_quantity=variant.available_quantity,
+        is_active=variant.is_active,
+        images=[build_admin_product_image_response(image) for image in variant.images],
+    )
+
+
+def build_admin_product_response(
+    product: AdminProduct,
+) -> AdminProductResponse:
+    return AdminProductResponse(
+        id=product.id,
+        slug=product.slug,
+        title=product.title,
+        description=product.description,
+        sort_order=product.sort_order,
+        is_active=product.is_active,
+        images=[build_admin_product_image_response(image) for image in product.images],
+        variants=[
+            build_admin_product_variant_response(variant)
+            for variant in product.variants
+        ],
+    )
+
+
+@router.get("", response_model=AdminProductsResponse)
+async def list_products_for_admin(
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> AdminProductsResponse:
+    try:
+        products = await list_admin_products(
+            session=db_session,
+            limit=limit,
+            offset=offset,
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return AdminProductsResponse(
+        items=[build_admin_product_response(product) for product in products],
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/{product_id}",
+    response_model=AdminProductResponse,
+)
+async def get_product_for_admin(
+    product_id: UUID,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminProductResponse:
+    try:
+        product = await get_admin_product_by_id(
+            session=db_session,
+            product_id=product_id,
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    if product is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product not found",
+        )
+
+    return build_admin_product_response(product)
 
 
 @router.post(

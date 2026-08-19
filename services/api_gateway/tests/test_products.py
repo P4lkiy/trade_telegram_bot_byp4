@@ -12,6 +12,8 @@ from app.services.products import (
     NewProductImage,
     NewProductVariant,
     create_product_with_variant,
+    get_admin_product_by_id,
+    list_admin_products,
 )
 
 
@@ -150,5 +152,127 @@ def test_create_product_with_variant_requires_images() -> None:
                     images=(),
                 ),
             )
+
+    asyncio.run(scenario())
+
+
+def test_admin_product_queries_include_internal_details() -> None:
+    async def scenario() -> None:
+        suffix = token_hex(6)
+
+        try:
+            async with async_session_factory() as session:
+                try:
+                    product = Product(
+                        slug=f"admin-pod-{suffix}",
+                        title="Archived pod device",
+                        description="Internal product details",
+                        is_active=False,
+                        sort_order=4,
+                    )
+                    session.add(product)
+                    await session.flush()
+
+                    active_variant = ProductVariant(
+                        product_id=product.id,
+                        sku=f"ADMIN-ACTIVE-{suffix}",
+                        title="Mango, 20 mg",
+                        price_amount=129900,
+                        cost_amount=80000,
+                        stock_quantity=5,
+                        reserved_quantity=2,
+                        is_active=True,
+                    )
+                    disabled_variant = ProductVariant(
+                        product_id=product.id,
+                        sku=f"ADMIN-DISABLED-{suffix}",
+                        title="Berry, 20 mg",
+                        price_amount=119900,
+                        cost_amount=75000,
+                        stock_quantity=0,
+                        reserved_quantity=0,
+                        is_active=False,
+                    )
+                    session.add_all(
+                        [
+                            active_variant,
+                            disabled_variant,
+                        ],
+                    )
+                    await session.flush()
+
+                    session.add_all(
+                        [
+                            ProductImage(
+                                product_id=product.id,
+                                image_url=(
+                                    f"https://cdn.example.com/{suffix}/product-detail.jpg"
+                                ),
+                                sort_order=1,
+                            ),
+                            ProductImage(
+                                product_id=product.id,
+                                image_url=(
+                                    f"https://cdn.example.com/{suffix}/product-main.jpg"
+                                ),
+                                sort_order=0,
+                            ),
+                            ProductImage(
+                                product_variant_id=active_variant.id,
+                                image_url=(
+                                    f"https://cdn.example.com/{suffix}/mango.jpg"
+                                ),
+                                sort_order=0,
+                            ),
+                        ],
+                    )
+                    await session.flush()
+
+                    products = await list_admin_products(
+                        session=session,
+                        limit=100,
+                        offset=0,
+                    )
+                    admin_product = next(
+                        item for item in products if item.id == product.id
+                    )
+
+                    assert admin_product.slug == product.slug
+                    assert admin_product.is_active is False
+                    assert [image.image_url for image in admin_product.images] == [
+                        f"https://cdn.example.com/{suffix}/product-main.jpg",
+                        f"https://cdn.example.com/{suffix}/product-detail.jpg",
+                    ]
+
+                    mango_variant = next(
+                        variant
+                        for variant in admin_product.variants
+                        if variant.id == active_variant.id
+                    )
+                    assert mango_variant.sku == active_variant.sku
+                    assert mango_variant.cost_amount == 80000
+                    assert mango_variant.stock_quantity == 5
+                    assert mango_variant.reserved_quantity == 2
+                    assert mango_variant.available_quantity == 3
+                    assert mango_variant.is_active is True
+                    assert [image.image_url for image in mango_variant.images] == [
+                        f"https://cdn.example.com/{suffix}/mango.jpg",
+                    ]
+
+                    found_product = await get_admin_product_by_id(
+                        session=session,
+                        product_id=product.id,
+                    )
+                    assert found_product == admin_product
+
+                    missing_product = await get_admin_product_by_id(
+                        session=session,
+                        product_id=UUID("00000000-0000-0000-0000-000000000999"),
+                    )
+                    assert missing_product is None
+                finally:
+                    await session.rollback()
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())
