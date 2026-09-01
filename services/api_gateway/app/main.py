@@ -4,6 +4,7 @@ from app.api.access_codes import router as access_codes_router
 from app.api.admin_products import router as admin_products_router
 from app.api.auth import router as auth_router
 from app.api.me import router as me_router
+from app.api.orders import router as orders_router
 from app.api.webhooks import router as webhooks_router
 from app.api.admin_access_codes import router as admin_access_codes_router
 from app.api.catalog import router as catalog_router
@@ -19,6 +20,7 @@ app.include_router(admin_products_router)
 app.include_router(admin_access_codes_router)
 app.include_router(catalog_router)
 app.include_router(carts_router)
+app.include_router(orders_router)
 
 
 @app.get("/health")

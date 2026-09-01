@@ -1,4 +1,4 @@
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     miniapp_allowed_origin: str = "http://localhost:5173"
     miniapp_session_secret: str
     miniapp_session_ttl_seconds: int = 900
+
+    order_reservation_ttl_seconds: int = Field(
+        default=900,
+        gt=0,
+    )
 
     access_code_hmac_secret: str
 

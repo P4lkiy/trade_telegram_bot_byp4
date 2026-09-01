@@ -26,14 +26,20 @@ class CartItemMutation:
 async def get_cart_by_user_id(
     session: AsyncSession,
     user_id: UUID,
+    for_update: bool = False,
 ) -> Cart | None:
     statement = select(Cart).where(Cart.user_id == user_id)
+
+    if for_update:
+        statement = statement.with_for_update()
+
     return (await session.scalars(statement)).one_or_none()
 
 
 async def get_or_create_cart(
     session: AsyncSession,
     user_id: UUID,
+    for_update: bool = False,
 ) -> Cart:
     statement = (
         insert(Cart)
@@ -52,6 +58,7 @@ async def get_or_create_cart(
     cart = await get_cart_by_user_id(
         session=session,
         user_id=user_id,
+        for_update=for_update,
     )
 
     if cart is None:
@@ -79,6 +86,7 @@ async def set_cart_item_quantity(
     cart = await get_or_create_cart(
         session=session,
         user_id=user_id,
+        for_update=True,
     )
 
     variant_statement = (
@@ -144,6 +152,7 @@ async def remove_cart_item(
     cart = await get_cart_by_user_id(
         session=session,
         user_id=user_id,
+        for_update=True,
     )
 
     if cart is None:
@@ -184,6 +193,7 @@ async def clear_cart(
     cart = await get_cart_by_user_id(
         session=session,
         user_id=user_id,
+        for_update=True,
     )
 
     if cart is None:

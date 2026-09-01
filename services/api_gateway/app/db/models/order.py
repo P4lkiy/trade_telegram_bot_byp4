@@ -32,6 +32,11 @@ class OrderStatus(StrEnum):
 class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="order_user_id_idempotency_key_unique",
+        ),
         CheckConstraint(
             "items_total_amount >= 0",
             name="order_items_total_amount_non_negative",
@@ -56,6 +61,7 @@ class Order(Base):
         ForeignKey("users.id", ondelete="RESTRICT"),
         index=True,
     )
+    idempotency_key: Mapped[UUID] = mapped_column(Uuid(as_uuid=True))
     status: Mapped[OrderStatus] = mapped_column(
         Enum(
             OrderStatus,
