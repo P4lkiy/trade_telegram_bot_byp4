@@ -362,3 +362,137 @@ async def archive_product(
     await session.flush()
 
     return product
+
+
+@dataclass(frozen=True)
+class CreatedProductVariant:
+    variant: ProductVariant
+    images: tuple[ProductImage, ...]
+
+
+async def create_product_variant(
+    session: AsyncSession,
+    product_id: UUID,
+    variant_data: NewProductVariant,
+) -> CreatedProductVariant | None:
+    if not variant_data.images:
+        raise ValueError("product variant must have at least one image")
+
+    product = await session.get(Product, product_id)
+
+    if product is None:
+        return None
+
+    variant = ProductVariant(
+        product_id=product.id,
+        sku=variant_data.sku,
+        title=variant_data.title,
+        price_amount=variant_data.price_amount,
+        cost_amount=variant_data.cost_amount,
+        currency=variant_data.currency,
+        stock_quantity=variant_data.stock_quantity,
+        is_active=variant_data.is_active,
+    )
+    session.add(variant)
+    await session.flush()
+
+    images = tuple(
+        ProductImage(
+            product_variant_id=variant.id,
+            image_url=image_data.image_url,
+            sort_order=image_data.sort_order,
+        )
+        for image_data in variant_data.images
+    )
+    session.add_all(images)
+    await session.flush()
+
+    return CreatedProductVariant(
+        variant=variant,
+        images=images,
+    )
+
+
+class ProductVariantStockQuantityError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ProductVariantUpdate:
+    sku: str | None = None
+    title: str | None = None
+    price_amount: int | None = None
+    cost_amount: int | None = None
+    stock_quantity: int | None = None
+    currency: str | None = None
+    is_active: bool | None = None
+
+
+async def update_product_variant(
+    session: AsyncSession,
+    product_variant_id: UUID,
+    variant_update: ProductVariantUpdate,
+) -> ProductVariant | None:
+    statement = (
+        select(ProductVariant)
+        .where(ProductVariant.id == product_variant_id)
+        .with_for_update()
+    )
+    variant = (await session.scalars(statement)).one_or_none()
+
+    if variant is None:
+        return None
+
+    if (
+        variant_update.stock_quantity is not None
+        and variant_update.stock_quantity < variant.reserved_quantity
+    ):
+        raise ProductVariantStockQuantityError(
+            "stock quantity cannot be below reserved quantity",
+        )
+
+    if variant_update.sku is not None:
+        variant.sku = variant_update.sku
+
+    if variant_update.title is not None:
+        variant.title = variant_update.title
+
+    if variant_update.price_amount is not None:
+        variant.price_amount = variant_update.price_amount
+
+    if variant_update.cost_amount is not None:
+        variant.cost_amount = variant_update.cost_amount
+
+    if variant_update.stock_quantity is not None:
+        variant.stock_quantity = variant_update.stock_quantity
+
+    if variant_update.currency is not None:
+        variant.currency = variant_update.currency
+
+    if variant_update.is_active is not None:
+        variant.is_active = variant_update.is_active
+
+    await session.flush()
+
+    return variant
+
+
+async def archive_product_variant(
+    session: AsyncSession,
+    product_variant_id: UUID,
+) -> ProductVariant | None:
+    statement = (
+        select(ProductVariant)
+        .where(ProductVariant.id == product_variant_id)
+        .with_for_update()
+    )
+    variant = (await session.scalars(statement)).one_or_none()
+
+    if variant is None:
+        return None
+
+    variant.is_active = False
+
+    await session.flush()
+
+    return variant

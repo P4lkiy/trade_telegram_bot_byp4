@@ -17,6 +17,11 @@ from app.services.products import (
     ProductUpdate,
     update_product,
     archive_product,
+    create_product_variant,
+    ProductVariantStockQuantityError,
+    ProductVariantUpdate,
+    update_product_variant,
+    archive_product_variant,
 )
 
 
@@ -406,6 +411,243 @@ def test_archive_product_deactivates_product_and_variants() -> None:
                     )
 
                     assert missing_product is None
+                finally:
+                    await session.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_create_product_variant_for_existing_product() -> None:
+    async def scenario() -> None:
+        suffix = token_hex(6)
+
+        try:
+            async with async_session_factory() as session:
+                try:
+                    product = Product(
+                        slug=f"variant-parent-{suffix}",
+                        title="Product with variants",
+                        description=None,
+                    )
+                    session.add(product)
+                    await session.flush()
+
+                    created_variant = await create_product_variant(
+                        session=session,
+                        product_id=product.id,
+                        variant_data=NewProductVariant(
+                            sku=f"VARIANT-{suffix}",
+                            title="Berry, 20 mg",
+                            price_amount=119900,
+                            cost_amount=75000,
+                            stock_quantity=8,
+                            images=(
+                                NewProductImage(
+                                    image_url=(
+                                        f"https://cdn.example.com/{suffix}/berry.jpg"
+                                    ),
+                                ),
+                            ),
+                        ),
+                    )
+
+                    assert created_variant is not None
+                    assert created_variant.variant.product_id == product.id
+                    assert created_variant.variant.sku == f"VARIANT-{suffix}"
+                    assert created_variant.variant.price_amount == 119900
+                    assert created_variant.variant.cost_amount == 75000
+                    assert created_variant.variant.stock_quantity == 8
+                    assert created_variant.variant.reserved_quantity == 0
+                    assert created_variant.variant.currency == "EUR"
+                    assert [image.image_url for image in created_variant.images] == [
+                        f"https://cdn.example.com/{suffix}/berry.jpg",
+                    ]
+                    assert all(
+                        image.product_id is None
+                        and image.product_variant_id == created_variant.variant.id
+                        for image in created_variant.images
+                    )
+
+                    missing_product_variant = await create_product_variant(
+                        session=session,
+                        product_id=UUID(
+                            "00000000-0000-0000-0000-000000000996",
+                        ),
+                        variant_data=NewProductVariant(
+                            sku=f"MISSING-{suffix}",
+                            title="Missing product variant",
+                            price_amount=119900,
+                            cost_amount=75000,
+                            stock_quantity=1,
+                            images=(
+                                NewProductImage(
+                                    image_url=(
+                                        f"https://cdn.example.com/{suffix}/missing.jpg"
+                                    ),
+                                ),
+                            ),
+                        ),
+                    )
+
+                    assert missing_product_variant is None
+
+                    with pytest.raises(
+                        ValueError,
+                        match="product variant must have at least one image",
+                    ):
+                        await create_product_variant(
+                            session=session,
+                            product_id=product.id,
+                            variant_data=NewProductVariant(
+                                sku=f"EMPTY-{suffix}",
+                                title="Variant without image",
+                                price_amount=119900,
+                                cost_amount=75000,
+                                stock_quantity=1,
+                                images=(),
+                            ),
+                        )
+                finally:
+                    await session.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_update_product_variant_respects_reserved_quantity() -> None:
+    async def scenario() -> None:
+        suffix = token_hex(6)
+
+        try:
+            async with async_session_factory() as session:
+                try:
+                    product = Product(
+                        slug=f"variant-update-parent-{suffix}",
+                        title="Product with editable variant",
+                        description=None,
+                    )
+                    session.add(product)
+                    await session.flush()
+
+                    variant = ProductVariant(
+                        product_id=product.id,
+                        sku=f"UPDATE-VARIANT-{suffix}",
+                        title="Original variant",
+                        price_amount=119900,
+                        cost_amount=75000,
+                        stock_quantity=5,
+                        reserved_quantity=2,
+                        is_active=True,
+                    )
+                    session.add(variant)
+                    await session.flush()
+
+                    updated_variant = await update_product_variant(
+                        session=session,
+                        product_variant_id=variant.id,
+                        variant_update=ProductVariantUpdate(
+                            title="Updated variant",
+                            price_amount=129900,
+                            cost_amount=80000,
+                            stock_quantity=3,
+                            is_active=False,
+                        ),
+                    )
+
+                    assert updated_variant is not None
+                    assert updated_variant.title == "Updated variant"
+                    assert updated_variant.price_amount == 129900
+                    assert updated_variant.cost_amount == 80000
+                    assert updated_variant.stock_quantity == 3
+                    assert updated_variant.reserved_quantity == 2
+                    assert updated_variant.is_active is False
+                    assert updated_variant.sku == f"UPDATE-VARIANT-{suffix}"
+
+                    with pytest.raises(
+                        ProductVariantStockQuantityError,
+                        match="stock quantity cannot be below reserved quantity",
+                    ):
+                        await update_product_variant(
+                            session=session,
+                            product_variant_id=variant.id,
+                            variant_update=ProductVariantUpdate(
+                                stock_quantity=1,
+                            ),
+                        )
+
+                    assert variant.stock_quantity == 3
+
+                    missing_variant = await update_product_variant(
+                        session=session,
+                        product_variant_id=UUID(
+                            "00000000-0000-0000-0000-000000000995",
+                        ),
+                        variant_update=ProductVariantUpdate(
+                            title="Missing variant",
+                        ),
+                    )
+
+                    assert missing_variant is None
+                finally:
+                    await session.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_archive_product_variant_deactivates_only_variant() -> None:
+    async def scenario() -> None:
+        suffix = token_hex(6)
+
+        try:
+            async with async_session_factory() as session:
+                try:
+                    product = Product(
+                        slug=f"variant-archive-parent-{suffix}",
+                        title="Product with archivable variant",
+                        description=None,
+                        is_active=True,
+                    )
+                    session.add(product)
+                    await session.flush()
+
+                    variant = ProductVariant(
+                        product_id=product.id,
+                        sku=f"ARCHIVE-VARIANT-{suffix}",
+                        title="Mango, 20 mg",
+                        price_amount=129900,
+                        cost_amount=80000,
+                        stock_quantity=5,
+                        reserved_quantity=2,
+                        is_active=True,
+                    )
+                    session.add(variant)
+                    await session.flush()
+
+                    archived_variant = await archive_product_variant(
+                        session=session,
+                        product_variant_id=variant.id,
+                    )
+
+                    assert archived_variant is not None
+                    assert archived_variant.id == variant.id
+                    assert archived_variant.is_active is False
+                    assert archived_variant.stock_quantity == 5
+                    assert archived_variant.reserved_quantity == 2
+                    assert product.is_active is True
+
+                    missing_variant = await archive_product_variant(
+                        session=session,
+                        product_variant_id=UUID(
+                            "00000000-0000-0000-0000-000000000994",
+                        ),
+                    )
+
+                    assert missing_variant is None
                 finally:
                     await session.rollback()
         finally:

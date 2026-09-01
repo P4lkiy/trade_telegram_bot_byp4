@@ -21,6 +21,11 @@ from app.services.products import (
     ProductUpdate,
     update_product,
     archive_product,
+    create_product_variant,
+    ProductVariantStockQuantityError,
+    ProductVariantUpdate,
+    update_product_variant,
+    archive_product_variant,
 )
 
 router = APIRouter(
@@ -94,6 +99,40 @@ class UpdateProductRequest(BaseModel):
     is_active: bool | None = None
 
 
+class UpdateProductVariantRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    sku: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+    )
+    title: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+    )
+    price_amount: int | None = Field(
+        default=None,
+        gt=0,
+    )
+    cost_amount: int | None = Field(
+        default=None,
+        ge=0,
+    )
+    stock_quantity: int | None = Field(
+        default=None,
+        ge=0,
+    )
+    currency: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=3,
+        pattern=r"^[A-Z]{3}$",
+    )
+    is_active: bool | None = None
+
+
 class ProductResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -132,6 +171,11 @@ class CreateProductResponse(BaseModel):
     variant: ProductVariantResponse
     product_images: list[ProductImageResponse]
     variant_images: list[ProductImageResponse]
+
+
+class CreateProductVariantResponse(BaseModel):
+    variant: ProductVariantResponse
+    images: list[ProductImageResponse]
 
 
 class AdminProductVariantResponse(BaseModel):
@@ -268,6 +312,75 @@ async def get_product_for_admin(
     return build_admin_product_response(product)
 
 
+@router.post(
+    "/{product_id}/variants",
+    response_model=CreateProductVariantResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_product_variant_for_admin(
+    product_id: UUID,
+    payload: CreateProductVariantRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> CreateProductVariantResponse:
+    try:
+        created_variant = await create_product_variant(
+            session=db_session,
+            product_id=product_id,
+            variant_data=NewProductVariant(
+                sku=payload.sku,
+                title=payload.title,
+                price_amount=payload.price_amount,
+                cost_amount=payload.cost_amount,
+                stock_quantity=payload.stock_quantity,
+                images=tuple(
+                    NewProductImage(
+                        image_url=str(image.image_url),
+                        sort_order=image.sort_order,
+                    )
+                    for image in payload.images
+                ),
+                currency=payload.currency,
+                is_active=payload.is_active,
+            ),
+        )
+
+        if created_variant is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product not found",
+            )
+
+        await db_session.commit()
+    except ValueError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid product variant data",
+        ) from error
+    except IntegrityError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Product variant SKU already exists",
+        ) from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return CreateProductVariantResponse(
+        variant=ProductVariantResponse.model_validate(
+            created_variant.variant,
+        ),
+        images=[
+            ProductImageResponse.model_validate(image)
+            for image in created_variant.images
+        ],
+    )
+
+
 @router.patch(
     "/{product_id}",
     response_model=AdminProductResponse,
@@ -330,6 +443,96 @@ async def update_product_for_admin(
         ) from error
 
     return build_admin_product_response(product)
+
+
+@router.patch(
+    "/variants/{product_variant_id}",
+    response_model=ProductVariantResponse,
+)
+async def update_product_variant_for_admin(
+    product_variant_id: UUID,
+    payload: UpdateProductVariantRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProductVariantResponse:
+    if not payload.model_fields_set:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="At least one field must be provided",
+        )
+
+    try:
+        updated_variant = await update_product_variant(
+            session=db_session,
+            product_variant_id=product_variant_id,
+            variant_update=ProductVariantUpdate(
+                sku=payload.sku,
+                title=payload.title,
+                price_amount=payload.price_amount,
+                cost_amount=payload.cost_amount,
+                stock_quantity=payload.stock_quantity,
+                currency=payload.currency,
+                is_active=payload.is_active,
+            ),
+        )
+
+        if updated_variant is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product variant not found",
+            )
+
+        await db_session.commit()
+    except ProductVariantStockQuantityError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Stock quantity cannot be below reserved quantity",
+        ) from error
+    except IntegrityError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Product variant SKU already exists",
+        ) from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return ProductVariantResponse.model_validate(updated_variant)
+
+
+@router.delete(
+    "/variants/{product_variant_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def archive_product_variant_for_admin(
+    product_variant_id: UUID,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    try:
+        archived_variant = await archive_product_variant(
+            session=db_session,
+            product_variant_id=product_variant_id,
+        )
+
+        if archived_variant is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product variant not found",
+            )
+
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete(
