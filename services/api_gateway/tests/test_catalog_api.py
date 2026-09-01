@@ -43,7 +43,7 @@ def build_catalog_product() -> CatalogProduct:
                 title="Mango, 20 mg",
                 price_amount=129900,
                 currency="EUR",
-                stock_quantity=0,
+                available_quantity=0,
                 is_active=True,
                 is_available=False,
                 images=(
@@ -138,7 +138,7 @@ def test_list_catalog_products_returns_safe_client_data(
                         "title": "Mango, 20 mg",
                         "price_amount": 129900,
                         "currency": "EUR",
-                        "stock_quantity": 0,
+                        "available_quantity": 0,
                         "is_active": True,
                         "is_available": False,
                         "images": [
@@ -174,6 +174,7 @@ def test_get_catalog_product_by_slug(
     assert response.json()["slug"] == "pod-device"
     assert "cost_amount" not in response.json()["variants"][0]
     assert "sku" not in response.json()["variants"][0]
+    assert "stock_quantity" not in response.json()["variants"][0]
     get_product.assert_awaited_once()
     assert get_product.await_args.kwargs["slug"] == "pod-device"
 

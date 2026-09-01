@@ -101,7 +101,9 @@ async def set_cart_item_quantity(
             "Product variant is unavailable",
         )
 
-    if quantity > variant.stock_quantity:
+    available_quantity = variant.stock_quantity - variant.reserved_quantity
+
+    if quantity > available_quantity:
         raise CartItemQuantityError(
             "Requested quantity exceeds available stock",
         )
@@ -205,7 +207,7 @@ class CartItemDetails:
     price_amount: int
     currency: str
     line_total_amount: int
-    stock_quantity: int
+    available_quantity: int
     is_available: bool
     image_url: str | None
 
@@ -310,11 +312,12 @@ async def get_cart_contents(
                 price_amount=variant.price_amount,
                 currency=variant.currency,
                 line_total_amount=variant.price_amount * item.quantity,
-                stock_quantity=variant.stock_quantity,
+                available_quantity=(variant.stock_quantity - variant.reserved_quantity),
                 is_available=(
                     product.is_active
                     and variant.is_active
-                    and variant.stock_quantity >= item.quantity
+                    and (variant.stock_quantity - variant.reserved_quantity)
+                    >= item.quantity
                 ),
                 image_url=(
                     primary_variant_images.get(variant.id)

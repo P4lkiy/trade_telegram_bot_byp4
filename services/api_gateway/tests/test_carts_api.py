@@ -43,7 +43,7 @@ def build_cart_contents() -> CartContents:
                 price_amount=129900,
                 currency="EUR",
                 line_total_amount=259800,
-                stock_quantity=5,
+                available_quantity=5,
                 is_available=True,
                 image_url="https://cdn.example.com/mango.jpg",
             ),
@@ -120,7 +120,7 @@ def test_get_cart_returns_current_client_data(
                 "price_amount": 129900,
                 "currency": "EUR",
                 "line_total_amount": 259800,
-                "stock_quantity": 5,
+                "available_quantity": 5,
                 "is_available": True,
                 "image_url": "https://cdn.example.com/mango.jpg",
             },
@@ -176,7 +176,7 @@ def test_set_cart_item_rejects_unavailable_variant(
     db_session.commit.assert_not_awaited()
 
 
-def test_set_cart_item_rejects_quantity_above_stock(
+def test_set_cart_item_rejects_quantity_above_available_quantity(
     fake_cart_api: tuple[FakeDbSession, AsyncMock, AsyncMock, AsyncMock],
 ) -> None:
     _, set_item_quantity, _, _ = fake_cart_api

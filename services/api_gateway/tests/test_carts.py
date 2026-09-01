@@ -50,6 +50,7 @@ def test_cart_item_quantity_mutations() -> None:
                         price_amount=129900,
                         cost_amount=80000,
                         stock_quantity=3,
+                        reserved_quantity=1,
                         is_active=True,
                     )
                     disabled_variant = ProductVariant(
@@ -87,14 +88,14 @@ def test_cart_item_quantity_mutations() -> None:
                         session=session,
                         user_id=user.id,
                         product_variant_id=available_variant.id,
-                        quantity=3,
+                        quantity=2,
                     )
 
                     assert updated_mutation.cart is not None
                     assert updated_mutation.item is not None
                     assert updated_mutation.cart.id == cart_id
                     assert updated_mutation.item.id == item_id
-                    assert updated_mutation.item.quantity == 3
+                    assert updated_mutation.item.quantity == 2
 
                     cart_items = (
                         await session.scalars(
@@ -144,7 +145,7 @@ def test_cart_item_quantity_mutations() -> None:
                             session=session,
                             user_id=user.id,
                             product_variant_id=available_variant.id,
-                            quantity=4,
+                            quantity=3,
                         )
 
                     with pytest.raises(CartItemUnavailableError):
@@ -215,6 +216,7 @@ def test_cart_contents_uses_current_product_data() -> None:
                         price_amount=129900,
                         cost_amount=80000,
                         stock_quantity=2,
+                        reserved_quantity=1,
                         is_active=True,
                     )
                     session.add(variant)
@@ -253,16 +255,17 @@ def test_cart_contents_uses_current_product_data() -> None:
                     assert item.quantity == 1
                     assert item.price_amount == 129900
                     assert item.line_total_amount == 129900
-                    assert item.stock_quantity == 2
+                    assert item.available_quantity == 1
                     assert item.is_available is True
                     assert item.image_url == (
                         f"https://cdn.example.com/{suffix}/product.jpg"
                     )
                     assert not hasattr(item, "cost_amount")
                     assert not hasattr(item, "sku")
+                    assert not hasattr(item, "stock_quantity")
 
                     variant.price_amount = 139900
-                    variant.stock_quantity = 0
+                    variant.stock_quantity = 1
                     session.add(
                         ProductImage(
                             product_variant_id=variant.id,
@@ -280,7 +283,7 @@ def test_cart_contents_uses_current_product_data() -> None:
 
                     assert updated_item.price_amount == 139900
                     assert updated_item.line_total_amount == 139900
-                    assert updated_item.stock_quantity == 0
+                    assert updated_item.available_quantity == 0
                     assert updated_item.is_available is False
                     assert updated_item.image_url == (
                         f"https://cdn.example.com/{suffix}/variant.jpg"

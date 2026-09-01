@@ -33,7 +33,7 @@ class CatalogVariantResponse(BaseModel):
     title: str
     price_amount: int
     currency: str
-    stock_quantity: int
+    available_quantity: int
     is_active: bool
     is_available: bool
     images: list[CatalogImageResponse]
@@ -72,7 +72,7 @@ def build_variant_response(
         title=variant.title,
         price_amount=variant.price_amount,
         currency=variant.currency,
-        stock_quantity=variant.stock_quantity,
+        available_quantity=variant.available_quantity,
         is_active=variant.is_active,
         is_available=variant.is_available,
         images=[build_image_response(image) for image in variant.images],

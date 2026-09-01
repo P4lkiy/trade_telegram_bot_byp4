@@ -34,7 +34,7 @@ class CartItemResponse(BaseModel):
     price_amount: int
     currency: str
     line_total_amount: int
-    stock_quantity: int
+    available_quantity: int
     is_available: bool
     image_url: str | None
 
@@ -57,7 +57,7 @@ def build_cart_response(contents: CartContents) -> CartResponse:
                 price_amount=item.price_amount,
                 currency=item.currency,
                 line_total_amount=item.line_total_amount,
-                stock_quantity=item.stock_quantity,
+                available_quantity=item.available_quantity,
                 is_available=item.is_available,
                 image_url=item.image_url,
             )

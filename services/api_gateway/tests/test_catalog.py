@@ -73,6 +73,16 @@ def test_catalog_returns_visible_products_with_availability() -> None:
                         stock_quantity=4,
                         is_active=False,
                     )
+                    fully_reserved_variant = ProductVariant(
+                        product_id=visible_available.id,
+                        sku=f"RESERVED-{suffix}",
+                        title="Fully reserved",
+                        price_amount=149900,
+                        cost_amount=90000,
+                        stock_quantity=5,
+                        reserved_quantity=5,
+                        is_active=True,
+                    )
                     sold_out_variant = ProductVariant(
                         product_id=visible_sold_out.id,
                         sku=f"SOLDOUT-{suffix}",
@@ -86,6 +96,7 @@ def test_catalog_returns_visible_products_with_availability() -> None:
                         [
                             available_variant,
                             disabled_variant,
+                            fully_reserved_variant,
                             sold_out_variant,
                         ],
                     )
@@ -149,7 +160,10 @@ def test_catalog_returns_visible_products_with_availability() -> None:
                     assert variants_by_title["Available"].is_available is True
                     assert variants_by_title["Disabled"].is_available is False
                     assert variants_by_title["Disabled"].is_active is False
-                    assert variants_by_title["Available"].stock_quantity == 5
+                    assert variants_by_title["Available"].available_quantity == 5
+                    assert variants_by_title["Fully reserved"].available_quantity == 0
+                    assert variants_by_title["Fully reserved"].is_active is True
+                    assert variants_by_title["Fully reserved"].is_available is False
                     assert [
                         image.image_url
                         for image in variants_by_title["Available"].images
@@ -164,10 +178,14 @@ def test_catalog_returns_visible_products_with_availability() -> None:
                         variants_by_title["Available"],
                         "sku",
                     )
+                    assert not hasattr(
+                        variants_by_title["Available"],
+                        "stock_quantity",
+                    )
 
                     assert sold_out_product.is_available is False
                     assert sold_out_product.variants[0].is_available is False
-                    assert sold_out_product.variants[0].stock_quantity == 0
+                    assert sold_out_product.variants[0].available_quantity == 0
 
                     assert no_variants_product.is_available is False
                     assert no_variants_product.variants == ()

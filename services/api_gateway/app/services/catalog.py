@@ -21,7 +21,7 @@ class CatalogVariant:
     title: str
     price_amount: int
     currency: str
-    stock_quantity: int
+    available_quantity: int
     is_active: bool
     is_available: bool
     images: tuple[CatalogImage, ...]
@@ -158,15 +158,16 @@ async def build_catalog_products(
 
     variants_by_product: dict[UUID, list[CatalogVariant]] = defaultdict(list)
     for variant in variants:
+        available_quantity = variant.stock_quantity - variant.reserved_quantity
         variants_by_product[variant.product_id].append(
             CatalogVariant(
                 id=variant.id,
                 title=variant.title,
                 price_amount=variant.price_amount,
                 currency=variant.currency,
-                stock_quantity=variant.stock_quantity,
+                available_quantity=available_quantity,
                 is_active=variant.is_active,
-                is_available=(variant.is_active and variant.stock_quantity > 0),
+                is_available=(variant.is_active and available_quantity > 0),
                 images=tuple(variant_images_by_variant[variant.id]),
             ),
         )
