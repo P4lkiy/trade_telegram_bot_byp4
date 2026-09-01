@@ -293,3 +293,72 @@ async def build_admin_products(
         )
         for product in products
     )
+
+
+@dataclass(frozen=True)
+class ProductUpdate:
+    slug: str | None = None
+    title: str | None = None
+    description: str | None = None
+    description_is_set: bool = False
+    sort_order: int | None = None
+    is_active: bool | None = None
+
+
+async def update_product(
+    session: AsyncSession,
+    product_id: UUID,
+    product_update: ProductUpdate,
+) -> Product | None:
+    product = await session.get(Product, product_id)
+
+    if product is None:
+        return None
+
+    if product_update.slug is not None:
+        product.slug = product_update.slug
+
+    if product_update.title is not None:
+        product.title = product_update.title
+
+    if product_update.description_is_set:
+        product.description = product_update.description
+
+    if product_update.sort_order is not None:
+        product.sort_order = product_update.sort_order
+
+    if product_update.is_active is not None:
+        product.is_active = product_update.is_active
+
+    await session.flush()
+
+    return product
+
+
+async def archive_product(
+    session: AsyncSession,
+    product_id: UUID,
+) -> Product | None:
+    product_statement = (
+        select(Product).where(Product.id == product_id).with_for_update()
+    )
+    product = (await session.scalars(product_statement)).one_or_none()
+
+    if product is None:
+        return None
+
+    variants_statement = (
+        select(ProductVariant)
+        .where(ProductVariant.product_id == product.id)
+        .with_for_update()
+    )
+    variants = (await session.scalars(variants_statement)).all()
+
+    product.is_active = False
+
+    for variant in variants:
+        variant.is_active = False
+
+    await session.flush()
+
+    return product

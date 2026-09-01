@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,9 @@ from app.services.products import (
     create_product_with_variant,
     get_admin_product_by_id,
     list_admin_products,
+    ProductUpdate,
+    update_product,
+    archive_product,
 )
 
 router = APIRouter(
@@ -64,6 +67,31 @@ class CreateProductRequest(BaseModel):
     is_active: bool = True
     images: list[CreateProductImageRequest] = Field(min_length=1)
     variant: CreateProductVariantRequest
+
+
+class UpdateProductRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    slug: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    )
+    title: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+    )
+    description: str | None = Field(
+        default=None,
+        max_length=5000,
+    )
+    sort_order: int | None = Field(
+        default=None,
+        ge=0,
+    )
+    is_active: bool | None = None
 
 
 class ProductResponse(BaseModel):
@@ -238,6 +266,101 @@ async def get_product_for_admin(
         )
 
     return build_admin_product_response(product)
+
+
+@router.patch(
+    "/{product_id}",
+    response_model=AdminProductResponse,
+)
+async def update_product_for_admin(
+    product_id: UUID,
+    payload: UpdateProductRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminProductResponse:
+    if not payload.model_fields_set:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="At least one field must be provided",
+        )
+
+    try:
+        updated_product = await update_product(
+            session=db_session,
+            product_id=product_id,
+            product_update=ProductUpdate(
+                slug=payload.slug,
+                title=payload.title,
+                description=payload.description,
+                description_is_set=("description" in payload.model_fields_set),
+                sort_order=payload.sort_order,
+                is_active=payload.is_active,
+            ),
+        )
+
+        if updated_product is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product not found",
+            )
+
+        product = await get_admin_product_by_id(
+            session=db_session,
+            product_id=updated_product.id,
+        )
+
+        if product is None:
+            await db_session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product not found",
+            )
+
+        await db_session.commit()
+    except IntegrityError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Product slug already exists",
+        ) from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return build_admin_product_response(product)
+
+
+@router.delete(
+    "/{product_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def archive_product_for_admin(
+    product_id: UUID,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    try:
+        archived_product = await archive_product(
+            session=db_session,
+            product_id=product_id,
+        )
+
+        if archived_product is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product not found",
+            )
+
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

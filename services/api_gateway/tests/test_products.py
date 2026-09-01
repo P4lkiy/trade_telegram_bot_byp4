@@ -14,6 +14,9 @@ from app.services.products import (
     create_product_with_variant,
     get_admin_product_by_id,
     list_admin_products,
+    ProductUpdate,
+    update_product,
+    archive_product,
 )
 
 
@@ -269,6 +272,139 @@ def test_admin_product_queries_include_internal_details() -> None:
                         session=session,
                         product_id=UUID("00000000-0000-0000-0000-000000000999"),
                     )
+                    assert missing_product is None
+                finally:
+                    await session.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_update_product_changes_only_requested_fields() -> None:
+    async def scenario() -> None:
+        suffix = token_hex(6)
+
+        try:
+            async with async_session_factory() as session:
+                try:
+                    product = Product(
+                        slug=f"update-pod-{suffix}",
+                        title="Original title",
+                        description="Original description",
+                        sort_order=3,
+                        is_active=True,
+                    )
+                    session.add(product)
+                    await session.flush()
+
+                    updated_product = await update_product(
+                        session=session,
+                        product_id=product.id,
+                        product_update=ProductUpdate(
+                            title="Updated title",
+                            sort_order=7,
+                        ),
+                    )
+
+                    assert updated_product is not None
+                    assert updated_product.title == "Updated title"
+                    assert updated_product.sort_order == 7
+                    assert updated_product.slug == f"update-pod-{suffix}"
+                    assert updated_product.description == "Original description"
+                    assert updated_product.is_active is True
+
+                    cleared_description_product = await update_product(
+                        session=session,
+                        product_id=product.id,
+                        product_update=ProductUpdate(
+                            description=None,
+                            description_is_set=True,
+                        ),
+                    )
+
+                    assert cleared_description_product is not None
+                    assert cleared_description_product.description is None
+
+                    missing_product = await update_product(
+                        session=session,
+                        product_id=UUID(
+                            "00000000-0000-0000-0000-000000000998",
+                        ),
+                        product_update=ProductUpdate(
+                            title="Missing product",
+                        ),
+                    )
+
+                    assert missing_product is None
+                finally:
+                    await session.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_archive_product_deactivates_product_and_variants() -> None:
+    async def scenario() -> None:
+        suffix = token_hex(6)
+
+        try:
+            async with async_session_factory() as session:
+                try:
+                    product = Product(
+                        slug=f"archive-pod-{suffix}",
+                        title="Product to archive",
+                        description=None,
+                        is_active=True,
+                    )
+                    session.add(product)
+                    await session.flush()
+
+                    active_variant = ProductVariant(
+                        product_id=product.id,
+                        sku=f"ARCHIVE-ACTIVE-{suffix}",
+                        title="Mango, 20 mg",
+                        price_amount=129900,
+                        cost_amount=80000,
+                        stock_quantity=5,
+                        is_active=True,
+                    )
+                    already_disabled_variant = ProductVariant(
+                        product_id=product.id,
+                        sku=f"ARCHIVE-DISABLED-{suffix}",
+                        title="Berry, 20 mg",
+                        price_amount=119900,
+                        cost_amount=75000,
+                        stock_quantity=3,
+                        is_active=False,
+                    )
+                    session.add_all(
+                        [
+                            active_variant,
+                            already_disabled_variant,
+                        ],
+                    )
+                    await session.flush()
+
+                    archived_product = await archive_product(
+                        session=session,
+                        product_id=product.id,
+                    )
+
+                    assert archived_product is not None
+                    assert archived_product.id == product.id
+                    assert archived_product.is_active is False
+                    assert active_variant.is_active is False
+                    assert already_disabled_variant.is_active is False
+
+                    missing_product = await archive_product(
+                        session=session,
+                        product_id=UUID(
+                            "00000000-0000-0000-0000-000000000997",
+                        ),
+                    )
+
                     assert missing_product is None
                 finally:
                     await session.rollback()
