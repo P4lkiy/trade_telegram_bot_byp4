@@ -6,9 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.cart import CartItem
-from app.db.models.delivery import Delivery, DeliveryMethod
+from app.db.models.delivery import Delivery, DeliveryMethod, DeliveryMethodKind
 from app.db.models.order import Order, OrderItem
 from app.db.models.product import Product, ProductVariant
+from app.security.delivery_pii import encrypt_delivery_pii
 from app.services.carts import get_cart_by_user_id
 
 
@@ -30,6 +31,22 @@ class CheckoutItemQuantityError(ValueError):
 
 class CheckoutCurrencyMismatchError(ValueError):
     pass
+
+
+class CheckoutDeliveryDetailsError(ValueError):
+    pass
+
+
+class CheckoutDeliveryPiiConfigurationError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class CheckoutDeliveryDetails:
+    recipient_name: str | None = None
+    recipient_phone: str | None = None
+    address: str | None = None
+    pickup_point_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +98,8 @@ async def checkout_cart(
     delivery_method_id: UUID,
     idempotency_key: UUID,
     reservation_ttl_seconds: int,
+    delivery_details: CheckoutDeliveryDetails,
+    delivery_pii_encryption_key: str | None,
 ) -> CheckoutResult:
     if reservation_ttl_seconds <= 0:
         raise ValueError("reservation_ttl_seconds must be positive")
@@ -179,6 +198,63 @@ async def checkout_cart(
     ):
         raise CheckoutCurrencyMismatchError("Checkout currencies do not match")
 
+    encrypted_recipient_name: str | None = None
+    encrypted_recipient_phone: str | None = None
+    encrypted_address: str | None = None
+    pickup_point_code: str | None = None
+
+    if delivery_method.kind is DeliveryMethodKind.PICKUP:
+        if not delivery_details.pickup_point_code:
+            raise CheckoutDeliveryDetailsError("Pickup point code is required")
+
+        if any(
+            value is not None
+            for value in (
+                delivery_details.recipient_name,
+                delivery_details.recipient_phone,
+                delivery_details.address,
+            )
+        ):
+            raise CheckoutDeliveryDetailsError(
+                "Pickup delivery must not include recipient details",
+            )
+
+        pickup_point_code = delivery_details.pickup_point_code
+    else:
+        if not all(
+            (
+                delivery_details.recipient_name,
+                delivery_details.recipient_phone,
+                delivery_details.address,
+            ),
+        ):
+            raise CheckoutDeliveryDetailsError(
+                "Recipient details are required",
+            )
+
+        if delivery_details.pickup_point_code is not None:
+            raise CheckoutDeliveryDetailsError(
+                "Delivery must not include a pickup point code",
+            )
+
+        if delivery_pii_encryption_key is None:
+            raise CheckoutDeliveryPiiConfigurationError(
+                "Delivery PII encryption is not configured",
+            )
+
+        encrypted_recipient_name = encrypt_delivery_pii(
+            value=delivery_details.recipient_name,
+            encryption_key=delivery_pii_encryption_key,
+        )
+        encrypted_recipient_phone = encrypt_delivery_pii(
+            value=delivery_details.recipient_phone,
+            encryption_key=delivery_pii_encryption_key,
+        )
+        encrypted_address = encrypt_delivery_pii(
+            value=delivery_details.address,
+            encryption_key=delivery_pii_encryption_key,
+        )
+
     items_total_amount = sum(
         cart_item.quantity * variant.price_amount for cart_item, variant, _ in cart_rows
     )
@@ -225,6 +301,10 @@ async def checkout_cart(
         method_title=delivery_method.title,
         price_amount=delivery_method.price_amount,
         currency=delivery_method.currency,
+        recipient_name_encrypted=encrypted_recipient_name,
+        recipient_phone_encrypted=encrypted_recipient_phone,
+        address_encrypted=encrypted_address,
+        pickup_point_code=pickup_point_code,
     )
     session.add(delivery)
 

@@ -16,6 +16,7 @@ from app.db.session import get_db_session
 from app.main import app
 from app.services.orders import (
     CheckoutCartEmptyError,
+    CheckoutDeliveryDetails,
     CheckoutItemQuantityError,
     CheckoutResult,
 )
@@ -69,6 +70,7 @@ def build_checkout_result(
             status=DeliveryStatus.PENDING,
             price_amount=2500,
             currency="EUR",
+            pickup_point_code="store-1",
         ),
         is_idempotent_replay=is_idempotent_replay,
     )
@@ -88,6 +90,7 @@ def fake_orders_api(
         yield db_session
 
     monkeypatch.setattr(orders_api, "checkout_cart", checkout)
+    monkeypatch.setattr(orders_api.settings, "delivery_pii_encryption_key", None)
     app.dependency_overrides[get_current_activated_user] = (
         override_get_current_activated_user
     )
@@ -104,8 +107,11 @@ def checkout_headers() -> dict[str, str]:
     return {"Idempotency-Key": str(IDEMPOTENCY_KEY)}
 
 
-def checkout_payload() -> dict[str, str]:
-    return {"delivery_method_id": str(DELIVERY_METHOD_ID)}
+def checkout_payload() -> dict[str, object]:
+    return {
+        "delivery_method_id": str(DELIVERY_METHOD_ID),
+        "delivery": {"pickup_point_code": "store-1"},
+    }
 
 
 def test_checkout_requires_miniapp_session() -> None:
@@ -158,6 +164,7 @@ def test_checkout_creates_order(
             "status": "pending",
             "price_amount": 2500,
             "currency": "EUR",
+            "pickup_point_code": "store-1",
         },
     }
     checkout.assert_awaited_once_with(
@@ -166,6 +173,8 @@ def test_checkout_creates_order(
         delivery_method_id=DELIVERY_METHOD_ID,
         idempotency_key=IDEMPOTENCY_KEY,
         reservation_ttl_seconds=settings.order_reservation_ttl_seconds,
+        delivery_details=CheckoutDeliveryDetails(pickup_point_code="store-1"),
+        delivery_pii_encryption_key=None,
     )
     db_session.commit.assert_awaited_once_with()
     db_session.rollback.assert_not_awaited()

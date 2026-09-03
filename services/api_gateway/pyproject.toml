@@ -11,6 +11,7 @@ dependencies = [
     "SQLAlchemy[asyncio]>=2.0.51,<2.1",
     "asyncpg>=0.31,<0.32",
     "alembic>=1.18.5,<1.19",
+    "cryptography>=45,<47",
 ]
 
 [project.optional-dependencies]
@@ -24,3 +25,5 @@ dev = [
 requires = ["setuptools>=70"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.packages.find]
+include = ["app*"]

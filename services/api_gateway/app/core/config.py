@@ -1,6 +1,11 @@
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.security.delivery_pii import (
+    DeliveryPiiEncryptionKeyError,
+    build_delivery_pii_fernet,
+)
+
 
 class Settings(BaseSettings):
     app_env: str = "dev"
@@ -25,6 +30,9 @@ class Settings(BaseSettings):
         default=900,
         gt=0,
     )
+    payment_provider: str = "mock"
+    mock_payment_webhook_secret: SecretStr
+    delivery_pii_encryption_key: SecretStr | None = None
 
     access_code_hmac_secret: str
 
@@ -39,6 +47,32 @@ class Settings(BaseSettings):
         if len(value.get_secret_value()) < 32:
             raise ValueError(
                 "Admin Bot internal API secret must be at least 32 characters"
+            )
+
+        return value
+
+    @field_validator("delivery_pii_encryption_key")
+    @classmethod
+    def validate_delivery_pii_encryption_key(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        if value is None:
+            return None
+
+        try:
+            build_delivery_pii_fernet(value.get_secret_value())
+        except DeliveryPiiEncryptionKeyError as error:
+            raise ValueError("Delivery PII encryption key is invalid") from error
+
+        return value
+
+    @field_validator("mock_payment_webhook_secret")
+    @classmethod
+    def validate_mock_payment_webhook_secret(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value()) < 32:
+            raise ValueError(
+                "Mock payment webhook secret must be at least 32 characters"
             )
 
         return value
