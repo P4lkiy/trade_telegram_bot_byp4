@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 from app.api import access_codes as access_codes_api
 from app.core.config import settings
-from app.db.models.user import AccessStatus
+from app.db.models.user import AccessStatus, AgeStatus
 from app.db.session import get_db_session
 from app.main import app
 from app.security.session import create_miniapp_session_token
@@ -31,6 +31,7 @@ def fake_redemption(
         return_value=SimpleNamespace(
             user=SimpleNamespace(
                 access_status=AccessStatus.CODE_ACTIVATED,
+                age_status=AgeStatus.PENDING,
             ),
         ),
     )
@@ -72,7 +73,10 @@ def test_redeem_access_code_uses_current_miniapp_user(
     )
 
     assert response.status_code == 200
-    assert response.json() == {"access_status": "code_activated"}
+    assert response.json() == {
+        "access_status": "code_activated",
+        "age_status": "pending",
+    }
     redeem.assert_awaited_once_with(
         session=db_session,
         access_code=access_code,

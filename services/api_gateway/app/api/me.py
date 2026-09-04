@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_miniapp_session
-from app.db.models.user import AccessStatus
+from app.db.models.user import AccessStatus, AgeStatus
 from app.db.session import get_db_session
 from app.security.session import MiniAppSession
 from app.services.users import get_user_by_telegram_user_id
@@ -17,6 +17,7 @@ router = APIRouter(tags=["users"])
 class CurrentUserResponse(BaseModel):
     telegram_user_id: int
     access_status: AccessStatus
+    age_status: AgeStatus
 
 
 @router.get("/me", response_model=CurrentUserResponse)
@@ -49,4 +50,5 @@ async def get_current_user(
     return CurrentUserResponse(
         telegram_user_id=user.telegram_user_id,
         access_status=user.access_status,
+        age_status=user.age_status,
     )

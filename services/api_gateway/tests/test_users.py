@@ -1,7 +1,7 @@
 import asyncio
 from secrets import randbelow
 
-from app.db.models.user import AccessStatus
+from app.db.models.user import AccessStatus, AgeStatus
 from app.db.session import async_session_factory, engine
 from app.services.users import upsert_telegram_user, get_user_by_telegram_user_id
 
@@ -46,6 +46,7 @@ def test_upsert_telegram_user_creates_then_updates_profile() -> None:
                     assert updated.last_name == "Jane"
                     assert updated.language_code == "en"
                     assert updated.access_status is AccessStatus.NO_ACCESS
+                    assert updated.age_status is AgeStatus.PENDING
                     assert updated.is_admin is False
                     assert updated.is_moderator is False
                 finally:

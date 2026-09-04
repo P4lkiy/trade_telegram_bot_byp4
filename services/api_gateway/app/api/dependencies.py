@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.db.models.user import AccessStatus, User
+from app.db.models.user import AccessStatus, AgeStatus, User
 from app.db.session import get_db_session
 from app.security.session import (
     MiniAppSession,
@@ -77,7 +77,10 @@ async def get_current_activated_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if user.access_status is not AccessStatus.CODE_ACTIVATED:
+    if (
+        user.access_status is not AccessStatus.CODE_ACTIVATED
+        or user.age_status is not AgeStatus.VERIFIED
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied",

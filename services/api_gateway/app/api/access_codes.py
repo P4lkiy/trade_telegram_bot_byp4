@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_miniapp_session
 from app.core.config import settings
-from app.db.models.user import AccessStatus
+from app.db.models.user import AccessStatus, AgeStatus
 from app.db.session import get_db_session
 from app.security.session import MiniAppSession
 from app.services.access_codes import (
@@ -24,6 +24,7 @@ class RedeemAccessCodeRequest(BaseModel):
 
 class RedeemAccessCodeResponse(BaseModel):
     access_status: AccessStatus
+    age_status: AgeStatus
 
 
 @router.post(
@@ -62,4 +63,5 @@ async def redeem_current_user_access_code(
 
     return RedeemAccessCodeResponse(
         access_status=redeemed.user.access_status,
+        age_status=redeemed.user.age_status,
     )

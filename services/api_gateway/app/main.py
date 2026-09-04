@@ -11,6 +11,7 @@ from app.api.order_history import router as order_history_router
 from app.api.payment_webhooks import router as payment_webhooks_router
 from app.api.webhooks import router as webhooks_router
 from app.api.admin_access_codes import router as admin_access_codes_router
+from app.api.admin_users import router as admin_users_router
 from app.api.admin_orders import router as admin_orders_router
 from app.api.catalog import router as catalog_router
 from app.api.carts import router as carts_router
@@ -25,6 +26,7 @@ app.include_router(access_codes_router)
 app.include_router(admin_products_router)
 app.include_router(admin_delivery_methods_router)
 app.include_router(admin_access_codes_router)
+app.include_router(admin_users_router)
 app.include_router(admin_orders_router)
 app.include_router(catalog_router)
 app.include_router(carts_router)

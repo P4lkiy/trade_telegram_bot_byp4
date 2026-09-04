@@ -1,7 +1,8 @@
 from app.db.base import Base
 from app.db.models.access_code import AccessCode
-from app.db.models.product import Product, ProductImage, ProductVariant
 from app.db.models.user import User
+from app.db.models.age_verification import AgeVerificationEvent
+from app.db.models.product import Product, ProductImage, ProductVariant
 from app.db.models.cart import Cart, CartItem
 from app.db.models.delivery import Delivery, DeliveryMethod
 from app.db.models.inventory import InventoryMovement
@@ -15,6 +16,7 @@ metadata = Base.metadata
 
 __all__ = [
     "AccessCode",
+    "AgeVerificationEvent",
     "Product",
     "ProductImage",
     "ProductVariant",

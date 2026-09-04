@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import dependencies
 from app.core.config import settings
-from app.db.models.user import AccessStatus, User
+from app.db.models.user import AccessStatus, AgeStatus, User
 from app.db.session import get_db_session
 from app.security.session import create_miniapp_session_token
 
@@ -72,6 +72,7 @@ def test_activated_user_is_allowed(
     get_user.return_value = SimpleNamespace(
         telegram_user_id=123,
         access_status=AccessStatus.CODE_ACTIVATED,
+        age_status=AgeStatus.VERIFIED,
     )
 
     response = client.get(
@@ -89,20 +90,24 @@ def test_activated_user_is_allowed(
 
 
 @pytest.mark.parametrize(
-    "access_status",
+    ("access_status", "age_status"),
     [
-        AccessStatus.NO_ACCESS,
-        AccessStatus.BLOCKED,
+        (AccessStatus.NO_ACCESS, AgeStatus.VERIFIED),
+        (AccessStatus.BLOCKED, AgeStatus.VERIFIED),
+        (AccessStatus.CODE_ACTIVATED, AgeStatus.PENDING),
+        (AccessStatus.CODE_ACTIVATED, AgeStatus.REJECTED),
     ],
 )
 def test_user_without_activated_code_is_denied(
     fake_user_lookup: tuple[FakeDbSession, AsyncMock],
     access_status: AccessStatus,
+    age_status: AgeStatus,
 ) -> None:
     _, get_user = fake_user_lookup
     get_user.return_value = SimpleNamespace(
         telegram_user_id=123,
         access_status=access_status,
+        age_status=age_status,
     )
 
     response = client.get(

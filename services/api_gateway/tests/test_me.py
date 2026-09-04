@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import me as me_api
 from app.core.config import settings
-from app.db.models.user import AccessStatus
+from app.db.models.user import AccessStatus, AgeStatus
 from app.db.session import get_db_session
 from app.main import app
 from app.security.session import create_miniapp_session_token
@@ -29,6 +29,7 @@ def fake_current_user(
         return_value=SimpleNamespace(
             telegram_user_id=123,
             access_status=AccessStatus.NO_ACCESS,
+            age_status=AgeStatus.PENDING,
         ),
     )
 
@@ -70,6 +71,7 @@ def test_me_returns_current_user_from_database(
     assert response.json() == {
         "telegram_user_id": 123,
         "access_status": "no_access",
+        "age_status": "pending",
     }
     get_user.assert_awaited_once_with(
         session=db_session,
