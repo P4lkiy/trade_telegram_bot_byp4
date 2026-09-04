@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+from sqlalchemy import select
 
+from app.db.models.inventory import InventoryMovement, InventoryMovementType
 from app.db.models.product import Product, ProductImage, ProductVariant
 from app.db.session import async_session_factory, engine
 from app.services.products import (
@@ -73,6 +75,22 @@ def test_create_product_with_variant_does_not_commit_transaction() -> None:
                 assert created.variant.price_amount == 129900
                 assert created.variant.cost_amount == 80000
                 assert created.variant.stock_quantity == 10
+                movements = tuple(
+                    (
+                        await session.scalars(
+                            select(InventoryMovement).where(
+                                InventoryMovement.product_variant_id
+                                == created.variant.id,
+                            ),
+                        )
+                    ).all(),
+                )
+                assert len(movements) == 1
+                assert movements[0].movement_type is InventoryMovementType.INITIAL_STOCK
+                assert movements[0].stock_quantity_delta == 10
+                assert movements[0].reserved_quantity_delta == 0
+                assert movements[0].stock_quantity_after == 10
+                assert movements[0].reserved_quantity_after == 0
                 assert [image.image_url for image in created.product_images] == [
                     product_image_url,
                     product_detail_image_url,

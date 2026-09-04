@@ -8,6 +8,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from app.db.models.delivery import DeliveryMethod, DeliveryMethodKind
+from app.db.models.inventory import InventoryMovement, InventoryMovementType
 from app.db.models.order import Order, OrderStatus
 from app.db.models.product import Product, ProductVariant
 from app.db.session import async_session_factory, engine
@@ -148,6 +149,29 @@ def test_checkout_creates_order_reserves_inventory_and_is_idempotent() -> None:
 
                     assert first_variant.reserved_quantity == 3
                     assert second_variant.reserved_quantity == 3
+                    movements = tuple(
+                        (
+                            await session.scalars(
+                                select(InventoryMovement)
+                                .where(InventoryMovement.order_id == result.order.id)
+                                .order_by(InventoryMovement.product_variant_id),
+                            )
+                        ).all(),
+                    )
+                    assert {
+                        (
+                            movement.movement_type,
+                            movement.stock_quantity_delta,
+                            movement.reserved_quantity_delta,
+                            movement.stock_quantity_after,
+                            movement.reserved_quantity_after,
+                            movement.actor_user_id,
+                        )
+                        for movement in movements
+                    } == {
+                        (InventoryMovementType.RESERVED, 0, 2, 5, 3, user.id),
+                        (InventoryMovementType.RESERVED, 0, 3, 3, 3, user.id),
+                    }
 
                     cart_contents = await get_cart_contents(
                         session=session,
@@ -170,6 +194,18 @@ def test_checkout_creates_order_reserves_inventory_and_is_idempotent() -> None:
                     assert replay_result.order.id == result.order.id
                     assert first_variant.reserved_quantity == 3
                     assert second_variant.reserved_quantity == 3
+                    assert (
+                        len(
+                            (
+                                await session.scalars(
+                                    select(InventoryMovement).where(
+                                        InventoryMovement.order_id == result.order.id,
+                                    ),
+                                )
+                            ).all(),
+                        )
+                        == 2
+                    )
 
                     orders = (
                         await session.scalars(

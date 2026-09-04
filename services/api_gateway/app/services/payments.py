@@ -11,9 +11,11 @@ from app.db.models.order import (
     OrderPaymentMethod,
     OrderStatus,
 )
+from app.db.models.inventory import InventoryMovementType
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
 from app.payment_providers.base import ProviderPaymentCreateResult
+from app.services.inventory import apply_inventory_movement
 
 
 class OrderPaymentUnavailableError(ValueError):
@@ -360,8 +362,16 @@ async def mark_payment_succeeded(
                 "Product variant reservation is lower than order quantity",
             )
 
-        variant.stock_quantity -= item.quantity
-        variant.reserved_quantity -= item.quantity
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.SOLD,
+            stock_quantity_delta=-item.quantity,
+            reserved_quantity_delta=-item.quantity,
+            order_id=order.id,
+            payment_id=payment.id,
+            reason="Payment confirmed by provider",
+        )
 
     payment.status = PaymentStatus.SUCCEEDED
     payment.succeeded_at = payment_confirmation_at

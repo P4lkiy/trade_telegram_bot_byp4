@@ -3,11 +3,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import require_admin_bot_internal_auth
+from app.api.admin_actor import AdminActorRequest
 from app.core.config import settings
 from app.db.models.access_code import AccessCodeStatus
 from app.db.session import get_db_session
@@ -19,16 +20,6 @@ router = APIRouter(
     tags=["internal-admin-access-codes"],
     dependencies=[Depends(require_admin_bot_internal_auth)],
 )
-
-
-class AdminActorRequest(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    telegram_user_id: int = Field(gt=0)
-    telegram_username: str | None = Field(default=None, max_length=64)
-    first_name: str = Field(min_length=1, max_length=128)
-    last_name: str | None = Field(default=None, max_length=128)
-    language_code: str | None = Field(default=None, max_length=16)
 
 
 class CreateAccessCodeRequest(BaseModel):

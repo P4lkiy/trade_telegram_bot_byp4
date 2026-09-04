@@ -2,11 +2,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import require_admin_bot_internal_auth
+from app.api.admin_actor import AdminActorRequest
 from app.db.session import get_db_session
 from app.services.products import (
     AdminProduct,
@@ -27,6 +28,7 @@ from app.services.products import (
     update_product_variant,
     archive_product_variant,
 )
+from app.services.users import upsert_telegram_user
 
 router = APIRouter(
     prefix="/internal/admin/products",
@@ -40,7 +42,7 @@ class CreateProductImageRequest(BaseModel):
     sort_order: int = Field(default=0, ge=0)
 
 
-class CreateProductVariantRequest(BaseModel):
+class ProductVariantDataRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     sku: str = Field(min_length=1, max_length=64)
@@ -61,6 +63,7 @@ class CreateProductVariantRequest(BaseModel):
 class CreateProductRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    admin: AdminActorRequest
     slug: str = Field(
         min_length=1,
         max_length=128,
@@ -71,7 +74,11 @@ class CreateProductRequest(BaseModel):
     sort_order: int = Field(default=0, ge=0)
     is_active: bool = True
     images: list[CreateProductImageRequest] = Field(min_length=1)
-    variant: CreateProductVariantRequest
+    variant: ProductVariantDataRequest
+
+
+class CreateProductVariantRequest(ProductVariantDataRequest):
+    admin: AdminActorRequest
 
 
 class UpdateProductRequest(BaseModel):
@@ -102,6 +109,7 @@ class UpdateProductRequest(BaseModel):
 class UpdateProductVariantRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    admin: AdminActorRequest
     sku: str | None = Field(
         default=None,
         min_length=1,
@@ -124,6 +132,11 @@ class UpdateProductVariantRequest(BaseModel):
         default=None,
         ge=0,
     )
+    stock_adjustment_reason: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+    )
     currency: str | None = Field(
         default=None,
         min_length=3,
@@ -131,6 +144,15 @@ class UpdateProductVariantRequest(BaseModel):
         pattern=r"^[A-Z]{3}$",
     )
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_stock_adjustment_reason(self) -> "UpdateProductVariantRequest":
+        if self.stock_quantity is not None and self.stock_adjustment_reason is None:
+            raise ValueError(
+                "stock_adjustment_reason is required when stock_quantity changes",
+            )
+
+        return self
 
 
 class ProductResponse(BaseModel):
@@ -323,6 +345,7 @@ async def create_product_variant_for_admin(
     db_session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> CreateProductVariantResponse:
     try:
+        admin = await upsert_admin_user(session=db_session, payload=payload.admin)
         created_variant = await create_product_variant(
             session=db_session,
             product_id=product_id,
@@ -342,6 +365,7 @@ async def create_product_variant_for_admin(
                 currency=payload.currency,
                 is_active=payload.is_active,
             ),
+            actor_user_id=admin.id,
         )
 
         if created_variant is None:
@@ -454,13 +478,16 @@ async def update_product_variant_for_admin(
     payload: UpdateProductVariantRequest,
     db_session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ProductVariantResponse:
-    if not payload.model_fields_set:
+    if not payload.model_fields_set.difference(
+        {"admin", "stock_adjustment_reason"},
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="At least one field must be provided",
         )
 
     try:
+        admin = await upsert_admin_user(session=db_session, payload=payload.admin)
         updated_variant = await update_product_variant(
             session=db_session,
             product_variant_id=product_variant_id,
@@ -473,6 +500,8 @@ async def update_product_variant_for_admin(
                 currency=payload.currency,
                 is_active=payload.is_active,
             ),
+            actor_user_id=admin.id,
+            stock_adjustment_reason=payload.stock_adjustment_reason,
         )
 
         if updated_variant is None:
@@ -576,6 +605,7 @@ async def create_product(
     db_session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> CreateProductResponse:
     try:
+        admin = await upsert_admin_user(session=db_session, payload=payload.admin)
         created = await create_product_with_variant(
             session=db_session,
             product_data=NewProduct(
@@ -608,6 +638,7 @@ async def create_product(
                 currency=payload.variant.currency,
                 is_active=payload.variant.is_active,
             ),
+            actor_user_id=admin.id,
         )
         await db_session.commit()
     except ValueError as error:
@@ -640,4 +671,18 @@ async def create_product(
             ProductImageResponse.model_validate(image)
             for image in created.variant_images
         ],
+    )
+
+
+async def upsert_admin_user(
+    session: AsyncSession,
+    payload: AdminActorRequest,
+):
+    return await upsert_telegram_user(
+        session=session,
+        telegram_user_id=payload.telegram_user_id,
+        telegram_username=payload.telegram_username,
+        first_name=payload.first_name,
+        last_name=payload.last_name,
+        language_code=payload.language_code,
     )

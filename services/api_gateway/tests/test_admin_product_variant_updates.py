@@ -21,6 +21,7 @@ INTERNAL_SECRET_HEADER = "X-Admin-Bot-Internal-Secret"
 
 PRODUCT_ID = UUID("00000000-0000-0000-0000-000000000501")
 VARIANT_ID = UUID("00000000-0000-0000-0000-000000000502")
+ADMIN_ID = UUID("00000000-0000-0000-0000-000000000510")
 
 client = TestClient(app)
 
@@ -29,6 +30,16 @@ class FakeDbSession:
     def __init__(self) -> None:
         self.commit = AsyncMock()
         self.rollback = AsyncMock()
+
+
+def build_admin_payload() -> dict[str, object]:
+    return {
+        "telegram_user_id": 1_000_000_003,
+        "telegram_username": "mark_admin",
+        "first_name": "Mark",
+        "last_name": None,
+        "language_code": "en",
+    }
 
 
 @pytest.fixture
@@ -63,6 +74,11 @@ def fake_variant_update(
         "update_product_variant",
         update_variant,
     )
+    monkeypatch.setattr(
+        admin_products_api,
+        "upsert_admin_user",
+        AsyncMock(return_value=SimpleNamespace(id=ADMIN_ID)),
+    )
     app.dependency_overrides[get_db_session] = override_get_db_session
 
     try:
@@ -90,8 +106,10 @@ def test_update_variant_commits_changes(
         f"/internal/admin/products/variants/{VARIANT_ID}",
         headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
         json={
+            "admin": build_admin_payload(),
             "price_amount": 129900,
             "stock_quantity": 4,
+            "stock_adjustment_reason": "inventory count",
         },
     )
 
@@ -114,6 +132,8 @@ def test_update_variant_commits_changes(
             price_amount=129900,
             stock_quantity=4,
         ),
+        actor_user_id=ADMIN_ID,
+        stock_adjustment_reason="inventory count",
     )
     db_session.commit.assert_awaited_once_with()
     db_session.rollback.assert_not_awaited()
@@ -127,7 +147,7 @@ def test_update_variant_rejects_empty_payload(
     response = client.patch(
         f"/internal/admin/products/variants/{VARIANT_ID}",
         headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
-        json={},
+        json={"admin": build_admin_payload()},
     )
 
     assert response.status_code == 422
@@ -147,7 +167,10 @@ def test_update_missing_variant_returns_404(
     response = client.patch(
         f"/internal/admin/products/variants/{VARIANT_ID}",
         headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
-        json={"title": "Missing variant"},
+        json={
+            "admin": build_admin_payload(),
+            "title": "Missing variant",
+        },
     )
 
     assert response.status_code == 404
@@ -166,7 +189,11 @@ def test_update_variant_rejects_stock_below_reserve(
     response = client.patch(
         f"/internal/admin/products/variants/{VARIANT_ID}",
         headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
-        json={"stock_quantity": 1},
+        json={
+            "admin": build_admin_payload(),
+            "stock_quantity": 1,
+            "stock_adjustment_reason": "inventory count",
+        },
     )
 
     assert response.status_code == 409
@@ -175,6 +202,24 @@ def test_update_variant_rejects_stock_below_reserve(
     }
     db_session.commit.assert_not_awaited()
     db_session.rollback.assert_awaited_once_with()
+
+
+def test_update_variant_requires_reason_for_stock_change(
+    fake_variant_update: tuple[FakeDbSession, AsyncMock],
+) -> None:
+    _, update_variant = fake_variant_update
+
+    response = client.patch(
+        f"/internal/admin/products/variants/{VARIANT_ID}",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        json={
+            "admin": build_admin_payload(),
+            "stock_quantity": 5,
+        },
+    )
+
+    assert response.status_code == 422
+    update_variant.assert_not_awaited()
 
 
 def test_update_variant_rejects_duplicate_sku(
@@ -190,7 +235,10 @@ def test_update_variant_rejects_duplicate_sku(
     response = client.patch(
         f"/internal/admin/products/variants/{VARIANT_ID}",
         headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
-        json={"sku": "ALREADY-USED-SKU"},
+        json={
+            "admin": build_admin_payload(),
+            "sku": "ALREADY-USED-SKU",
+        },
     )
 
     assert response.status_code == 409
@@ -209,7 +257,11 @@ def test_update_variant_rejects_invalid_stock_quantity(
     response = client.patch(
         f"/internal/admin/products/variants/{VARIANT_ID}",
         headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
-        json={"stock_quantity": -1},
+        json={
+            "admin": build_admin_payload(),
+            "stock_quantity": -1,
+            "stock_adjustment_reason": "inventory count",
+        },
     )
 
     assert response.status_code == 422

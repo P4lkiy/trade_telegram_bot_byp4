@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.order import Order, OrderItem, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
+from app.db.models.inventory import InventoryMovementType
+from app.services.inventory import apply_inventory_movement
 
 
 class OrderReservationIntegrityError(RuntimeError):
@@ -79,7 +81,15 @@ async def expire_pending_orders(
                 "Product variant reservation is lower than order quantity",
             )
 
-        variant.reserved_quantity -= item.quantity
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.RESERVATION_RELEASED,
+            stock_quantity_delta=0,
+            reserved_quantity_delta=-item.quantity,
+            order_id=item.order_id,
+            reason="Order reservation expired",
+        )
 
     payments_statement = (
         select(Payment)

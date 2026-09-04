@@ -7,10 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.cart import CartItem
 from app.db.models.delivery import Delivery, DeliveryMethod, DeliveryMethodKind
+from app.db.models.inventory import InventoryMovementType
 from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
 from app.db.models.product import Product, ProductVariant
 from app.security.delivery_pii import encrypt_delivery_pii
 from app.services.carts import get_cart_by_user_id
+from app.services.inventory import apply_inventory_movement
 
 
 class CheckoutCartEmptyError(ValueError):
@@ -318,7 +320,16 @@ async def checkout_cart(
     session.add(delivery)
 
     for cart_item, variant, _ in cart_rows:
-        variant.reserved_quantity += cart_item.quantity
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.RESERVED,
+            stock_quantity_delta=0,
+            reserved_quantity_delta=cart_item.quantity,
+            order_id=order.id,
+            actor_user_id=user_id,
+            reason="Inventory reserved during checkout",
+        )
         await session.delete(cart_item)
 
     await session.flush()

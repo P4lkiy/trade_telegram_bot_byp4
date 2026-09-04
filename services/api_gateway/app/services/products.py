@@ -6,7 +6,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models.inventory import InventoryMovementType
 from app.db.models.product import Product, ProductImage, ProductVariant
+from app.services.inventory import apply_inventory_movement
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,7 @@ async def create_product_with_variant(
     session: AsyncSession,
     product_data: NewProduct,
     variant_data: NewProductVariant,
+    actor_user_id: UUID | None = None,
 ) -> CreatedProduct:
     if not product_data.images:
         raise ValueError("product must have at least one image")
@@ -84,11 +87,22 @@ async def create_product_with_variant(
         price_amount=variant_data.price_amount,
         cost_amount=variant_data.cost_amount,
         currency=variant_data.currency,
-        stock_quantity=variant_data.stock_quantity,
+        stock_quantity=0,
         is_active=variant_data.is_active,
     )
     session.add(variant)
     await session.flush()
+
+    if variant_data.stock_quantity:
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.INITIAL_STOCK,
+            stock_quantity_delta=variant_data.stock_quantity,
+            reserved_quantity_delta=0,
+            actor_user_id=actor_user_id,
+            reason="Initial stock for new product variant",
+        )
 
     variant_images = tuple(
         ProductImage(
@@ -374,6 +388,7 @@ async def create_product_variant(
     session: AsyncSession,
     product_id: UUID,
     variant_data: NewProductVariant,
+    actor_user_id: UUID | None = None,
 ) -> CreatedProductVariant | None:
     if not variant_data.images:
         raise ValueError("product variant must have at least one image")
@@ -390,11 +405,22 @@ async def create_product_variant(
         price_amount=variant_data.price_amount,
         cost_amount=variant_data.cost_amount,
         currency=variant_data.currency,
-        stock_quantity=variant_data.stock_quantity,
+        stock_quantity=0,
         is_active=variant_data.is_active,
     )
     session.add(variant)
     await session.flush()
+
+    if variant_data.stock_quantity:
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.INITIAL_STOCK,
+            stock_quantity_delta=variant_data.stock_quantity,
+            reserved_quantity_delta=0,
+            actor_user_id=actor_user_id,
+            reason="Initial stock for new product variant",
+        )
 
     images = tuple(
         ProductImage(
@@ -432,6 +458,8 @@ async def update_product_variant(
     session: AsyncSession,
     product_variant_id: UUID,
     variant_update: ProductVariantUpdate,
+    actor_user_id: UUID | None = None,
+    stock_adjustment_reason: str | None = None,
 ) -> ProductVariant | None:
     statement = (
         select(ProductVariant)
@@ -463,8 +491,21 @@ async def update_product_variant(
     if variant_update.cost_amount is not None:
         variant.cost_amount = variant_update.cost_amount
 
-    if variant_update.stock_quantity is not None:
-        variant.stock_quantity = variant_update.stock_quantity
+    if (
+        variant_update.stock_quantity is not None
+        and variant_update.stock_quantity != variant.stock_quantity
+    ):
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.ADJUSTMENT,
+            stock_quantity_delta=(
+                variant_update.stock_quantity - variant.stock_quantity
+            ),
+            reserved_quantity_delta=0,
+            actor_user_id=actor_user_id,
+            reason=(stock_adjustment_reason or "Administrative stock adjustment"),
+        )
 
     if variant_update.currency is not None:
         variant.currency = variant_update.currency

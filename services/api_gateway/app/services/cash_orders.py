@@ -7,9 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.delivery import Delivery, DeliveryStatus
+from app.db.models.inventory import InventoryMovementType
 from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
+from app.services.inventory import apply_inventory_movement
 
 
 class AdminOrderNotFoundError(ValueError):
@@ -196,8 +198,12 @@ async def confirm_cash_payment(
         order_id=order.id,
     )
     decrement_reserved_inventory(
+        session=session,
         order_items=order_items,
         variants_by_id=variants_by_id,
+        order_id=order.id,
+        payment_id=payment.id,
+        actor_user_id=confirmed_by_user_id,
     )
 
     payment.status = PaymentStatus.SUCCEEDED
@@ -248,8 +254,12 @@ async def cancel_order(
         order_id=order.id,
     )
     release_reserved_inventory(
+        session=session,
         order_items=order_items,
         variants_by_id=variants_by_id,
+        order_id=order.id,
+        actor_user_id=canceled_by_user_id,
+        reason=f"Order canceled: {cancellation_reason}",
     )
 
     if payment is not None and payment.status in {
@@ -338,8 +348,12 @@ async def get_locked_order_inventory(
 
 
 def decrement_reserved_inventory(
+    session: AsyncSession,
     order_items: tuple[OrderItem, ...],
     variants_by_id: dict[UUID, ProductVariant],
+    order_id: UUID,
+    payment_id: UUID,
+    actor_user_id: UUID,
 ) -> None:
     for item in order_items:
         variant = variants_by_id.get(item.product_variant_id)
@@ -354,13 +368,26 @@ def decrement_reserved_inventory(
                 "Product variant reservation is lower than order quantity",
             )
 
-        variant.stock_quantity -= item.quantity
-        variant.reserved_quantity -= item.quantity
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.SOLD,
+            stock_quantity_delta=-item.quantity,
+            reserved_quantity_delta=-item.quantity,
+            order_id=order_id,
+            payment_id=payment_id,
+            actor_user_id=actor_user_id,
+            reason="Cash payment confirmed by administrator",
+        )
 
 
 def release_reserved_inventory(
+    session: AsyncSession,
     order_items: tuple[OrderItem, ...],
     variants_by_id: dict[UUID, ProductVariant],
+    order_id: UUID,
+    actor_user_id: UUID,
+    reason: str,
 ) -> None:
     for item in order_items:
         variant = variants_by_id.get(item.product_variant_id)
@@ -372,4 +399,13 @@ def release_reserved_inventory(
                 "Product variant reservation is lower than order quantity",
             )
 
-        variant.reserved_quantity -= item.quantity
+        apply_inventory_movement(
+            session=session,
+            product_variant=variant,
+            movement_type=InventoryMovementType.RESERVATION_RELEASED,
+            stock_quantity_delta=0,
+            reserved_quantity_delta=-item.quantity,
+            order_id=order_id,
+            actor_user_id=actor_user_id,
+            reason=reason,
+        )

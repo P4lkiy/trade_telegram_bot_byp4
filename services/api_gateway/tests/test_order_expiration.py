@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from app.db.models.inventory import InventoryMovement, InventoryMovementType
 from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import Product, ProductVariant
@@ -232,6 +233,44 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                     assert future_variant.reserved_quantity == 1
                     assert paid_variant.reserved_quantity == 3
                     assert expired_cash_variant.reserved_quantity == 0
+                    movements = tuple(
+                        (
+                            await session.scalars(
+                                select(InventoryMovement)
+                                .where(
+                                    InventoryMovement.order_id.in_(
+                                        [
+                                            expired_order.id,
+                                            expired_cash_order.id,
+                                        ],
+                                    ),
+                                )
+                                .order_by(InventoryMovement.order_id),
+                            )
+                        ).all(),
+                    )
+                    assert {
+                        (
+                            movement.movement_type,
+                            movement.stock_quantity_delta,
+                            movement.reserved_quantity_delta,
+                            movement.reason,
+                        )
+                        for movement in movements
+                    } == {
+                        (
+                            InventoryMovementType.RESERVATION_RELEASED,
+                            0,
+                            -2,
+                            "Order reservation expired",
+                        ),
+                        (
+                            InventoryMovementType.RESERVATION_RELEASED,
+                            0,
+                            -1,
+                            "Order reservation expired",
+                        ),
+                    }
 
                     second_run = await expire_pending_orders(
                         session=session,

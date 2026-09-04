@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.admin_access_codes import AdminActorRequest
+from app.api.admin_actor import AdminActorRequest
 from app.api.dependencies import require_admin_bot_internal_auth
 from app.core.config import settings
 from app.db.models.delivery import DeliveryMethodKind, DeliveryStatus

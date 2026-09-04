@@ -4,7 +4,9 @@ from secrets import token_hex
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
+from app.db.models.inventory import InventoryMovement, InventoryMovementType
 from app.db.models.order import Order, OrderItem, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import Product, ProductVariant
@@ -111,6 +113,22 @@ def test_payment_confirmation_commits_inventory_once() -> None:
                     assert order.status is OrderStatus.PAID
                     assert variant.stock_quantity == 3
                     assert variant.reserved_quantity == 0
+                    movements = tuple(
+                        (
+                            await session.scalars(
+                                select(InventoryMovement).where(
+                                    InventoryMovement.order_id == order.id,
+                                ),
+                            )
+                        ).all(),
+                    )
+                    assert len(movements) == 1
+                    assert movements[0].movement_type is InventoryMovementType.SOLD
+                    assert movements[0].payment_id == payment.id
+                    assert movements[0].stock_quantity_delta == -2
+                    assert movements[0].reserved_quantity_delta == -2
+                    assert movements[0].stock_quantity_after == 3
+                    assert movements[0].reserved_quantity_after == 0
 
                     duplicate_result = await mark_payment_succeeded(
                         session=session,
@@ -123,6 +141,18 @@ def test_payment_confirmation_commits_inventory_once() -> None:
                     assert duplicate_result.is_duplicate is True
                     assert variant.stock_quantity == 3
                     assert variant.reserved_quantity == 0
+                    assert (
+                        len(
+                            (
+                                await session.scalars(
+                                    select(InventoryMovement).where(
+                                        InventoryMovement.order_id == order.id,
+                                    ),
+                                )
+                            ).all(),
+                        )
+                        == 1
+                    )
 
                     with pytest.raises(PaymentWebhookValidationError):
                         await mark_payment_succeeded(

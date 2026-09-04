@@ -19,6 +19,7 @@ INTERNAL_SECRET_HEADER = "X-Admin-Bot-Internal-Secret"
 PRODUCT_ID = UUID("00000000-0000-0000-0000-000000000401")
 VARIANT_ID = UUID("00000000-0000-0000-0000-000000000402")
 IMAGE_ID = UUID("00000000-0000-0000-0000-000000000403")
+ADMIN_ID = UUID("00000000-0000-0000-0000-000000000410")
 
 client = TestClient(app)
 
@@ -29,8 +30,19 @@ class FakeDbSession:
         self.rollback = AsyncMock()
 
 
+def build_admin_payload() -> dict[str, object]:
+    return {
+        "telegram_user_id": 1_000_000_002,
+        "telegram_username": "mark_admin",
+        "first_name": "Mark",
+        "last_name": None,
+        "language_code": "en",
+    }
+
+
 def build_variant_payload() -> dict[str, object]:
     return {
+        "admin": build_admin_payload(),
         "sku": "POD-BERRY-001",
         "title": "Berry, 20 mg",
         "price_amount": 119900,
@@ -84,6 +96,11 @@ def fake_variant_creation(
         admin_products_api,
         "create_product_variant",
         create_variant,
+    )
+    monkeypatch.setattr(
+        admin_products_api,
+        "upsert_admin_user",
+        AsyncMock(return_value=SimpleNamespace(id=ADMIN_ID)),
     )
     app.dependency_overrides[get_db_session] = override_get_db_session
 
@@ -150,6 +167,7 @@ def test_create_product_variant_commits_and_returns_data(
                 ),
             ),
         ),
+        actor_user_id=ADMIN_ID,
     )
     db_session.commit.assert_awaited_once_with()
     db_session.rollback.assert_not_awaited()
