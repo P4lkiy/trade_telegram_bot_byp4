@@ -11,7 +11,12 @@ from app.db.models.inventory import InventoryMovementType
 from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
+from app.db.models.status_event import StatusEventSource
 from app.services.inventory import apply_inventory_movement
+from app.services.status_events import (
+    record_delivery_status_event,
+    record_order_status_event,
+)
 
 
 class AdminOrderNotFoundError(ValueError):
@@ -131,6 +136,7 @@ async def accept_order(
         if order.payment_method is OrderPaymentMethod.CASH
         else crypto_payment_reservation_ttl_seconds
     )
+    previous_order_status = order.status
     order.status = OrderStatus.AWAITING_PAYMENT
     order.accepted_by_user_id = accepted_by_user_id
     order.accepted_at = now
@@ -148,6 +154,17 @@ async def accept_order(
             currency=order.currency,
         )
         session.add(payment)
+
+    record_order_status_event(
+        session=session,
+        order_id=order.id,
+        previous_status=previous_order_status,
+        new_status=order.status,
+        actor_user_id=accepted_by_user_id,
+        source=StatusEventSource.ADMIN,
+        reason_code="order_accepted",
+        now=now,
+    )
 
     await session.flush()
 
@@ -206,10 +223,21 @@ async def confirm_cash_payment(
         actor_user_id=confirmed_by_user_id,
     )
 
+    previous_order_status = order.status
     payment.status = PaymentStatus.SUCCEEDED
     payment.confirmed_by_user_id = confirmed_by_user_id
     payment.succeeded_at = now
     order.status = OrderStatus.PAID
+    record_order_status_event(
+        session=session,
+        order_id=order.id,
+        previous_status=previous_order_status,
+        new_status=order.status,
+        actor_user_id=confirmed_by_user_id,
+        source=StatusEventSource.ADMIN,
+        reason_code="cash_payment_confirmed",
+        now=now,
+    )
     await session.flush()
 
     return AdminOrderDecision(
@@ -275,12 +303,36 @@ async def cancel_order(
     if delivery is None:
         raise AdminOrderReservationIntegrityError("Order delivery is missing")
 
-    delivery.status = DeliveryStatus.CANCELED
+    previous_delivery_status = delivery.status
+    if previous_delivery_status is not DeliveryStatus.CANCELED:
+        delivery.status = DeliveryStatus.CANCELED
+        record_delivery_status_event(
+            session=session,
+            delivery_id=delivery.id,
+            previous_status=previous_delivery_status,
+            new_status=delivery.status,
+            actor_user_id=canceled_by_user_id,
+            source=StatusEventSource.ADMIN,
+            reason_code="order_canceled",
+            tracking_number=delivery.tracking_number,
+            now=now,
+        )
 
+    previous_order_status = order.status
     order.status = OrderStatus.CANCELED
     order.canceled_by_user_id = canceled_by_user_id
     order.canceled_at = now
     order.cancellation_reason = cancellation_reason
+    record_order_status_event(
+        session=session,
+        order_id=order.id,
+        previous_status=previous_order_status,
+        new_status=order.status,
+        actor_user_id=canceled_by_user_id,
+        source=StatusEventSource.ADMIN,
+        reason_code="order_canceled",
+        now=now,
+    )
     await session.flush()
 
     return AdminOrderDecision(

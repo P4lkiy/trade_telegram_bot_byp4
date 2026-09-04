@@ -5,12 +5,14 @@ from uuid import uuid4
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import DBAPIError
 
-from app.db.models.delivery import DeliveryMethod, DeliveryMethodKind
+from app.db.models.delivery import DeliveryMethod, DeliveryMethodKind, DeliveryStatus
 from app.db.models.inventory import InventoryMovement, InventoryMovementType
 from app.db.models.order import Order, OrderStatus
 from app.db.models.product import Product, ProductVariant
+from app.db.models.status_event import DeliveryStatusEvent, OrderStatusEvent
 from app.db.session import async_session_factory, engine
 from app.security.delivery_pii import decrypt_delivery_pii
 from app.services.carts import get_cart_contents, set_cart_item_quantity
@@ -213,6 +215,67 @@ def test_checkout_creates_order_reserves_inventory_and_is_idempotent() -> None:
                         )
                     ).all()
                     assert len(orders) == 1
+                    order_events = tuple(
+                        (
+                            await session.scalars(
+                                select(OrderStatusEvent).where(
+                                    OrderStatusEvent.order_id == result.order.id,
+                                ),
+                            )
+                        ).all(),
+                    )
+                    delivery_events = tuple(
+                        (
+                            await session.scalars(
+                                select(DeliveryStatusEvent).where(
+                                    DeliveryStatusEvent.delivery_id
+                                    == result.delivery.id,
+                                ),
+                            )
+                        ).all(),
+                    )
+                    assert [
+                        (
+                            event.previous_status,
+                            event.new_status,
+                            event.actor_user_id,
+                            event.source,
+                            event.reason_code,
+                        )
+                        for event in order_events
+                    ] == [
+                        (
+                            None,
+                            OrderStatus.PENDING_REVIEW,
+                            user.id,
+                            "checkout",
+                            "order_created",
+                        ),
+                    ]
+                    with pytest.raises(DBAPIError):
+                        await session.execute(
+                            update(OrderStatusEvent)
+                            .where(OrderStatusEvent.id == order_events[0].id)
+                            .values(reason_code="changed"),
+                        )
+                    assert [
+                        (
+                            event.previous_status,
+                            event.new_status,
+                            event.actor_user_id,
+                            event.source,
+                            event.reason_code,
+                        )
+                        for event in delivery_events
+                    ] == [
+                        (
+                            None,
+                            DeliveryStatus.PENDING,
+                            user.id,
+                            "checkout",
+                            "delivery_created",
+                        ),
+                    ]
                 finally:
                     await session.rollback()
         finally:

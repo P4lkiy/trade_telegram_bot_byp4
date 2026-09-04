@@ -9,6 +9,7 @@ from app.db.models.inventory import InventoryMovement, InventoryMovementType
 from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import Product, ProductVariant
+from app.db.models.status_event import OrderStatusEvent
 from app.db.session import async_session_factory, engine
 from app.services.order_expiration import expire_pending_orders
 from app.services.users import upsert_telegram_user
@@ -233,6 +234,50 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                     assert future_variant.reserved_quantity == 1
                     assert paid_variant.reserved_quantity == 3
                     assert expired_cash_variant.reserved_quantity == 0
+                    status_events = tuple(
+                        (
+                            await session.scalars(
+                                select(OrderStatusEvent)
+                                .where(
+                                    OrderStatusEvent.order_id.in_(
+                                        [
+                                            expired_order.id,
+                                            expired_cash_order.id,
+                                        ],
+                                    ),
+                                )
+                                .order_by(OrderStatusEvent.order_id),
+                            )
+                        ).all(),
+                    )
+                    assert {
+                        (
+                            event.order_id,
+                            event.previous_status,
+                            event.new_status,
+                            event.actor_user_id,
+                            event.source,
+                            event.reason_code,
+                        )
+                        for event in status_events
+                    } == {
+                        (
+                            expired_order.id,
+                            OrderStatus.PENDING_REVIEW,
+                            OrderStatus.EXPIRED,
+                            None,
+                            "system",
+                            "reservation_expired",
+                        ),
+                        (
+                            expired_cash_order.id,
+                            OrderStatus.PENDING_REVIEW,
+                            OrderStatus.EXPIRED,
+                            None,
+                            "system",
+                            "reservation_expired",
+                        ),
+                    }
                     movements = tuple(
                         (
                             await session.scalars(

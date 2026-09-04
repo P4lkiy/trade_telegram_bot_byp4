@@ -13,6 +13,11 @@ from app.db.models.product import Product, ProductVariant
 from app.security.delivery_pii import encrypt_delivery_pii
 from app.services.carts import get_cart_by_user_id
 from app.services.inventory import apply_inventory_movement
+from app.services.status_events import (
+    record_delivery_status_event,
+    record_order_status_event,
+)
+from app.db.models.status_event import StatusEventSource
 
 
 class CheckoutCartEmptyError(ValueError):
@@ -270,7 +275,8 @@ async def checkout_cart(
     reservation_ttl = (
         cash_reservation_ttl_seconds if is_cash_payment else reservation_ttl_seconds
     )
-    reservation_expires_at = datetime.now(UTC) + timedelta(seconds=reservation_ttl)
+    checkout_at = datetime.now(UTC)
+    reservation_expires_at = checkout_at + timedelta(seconds=reservation_ttl)
 
     order = Order(
         user_id=user_id,
@@ -285,6 +291,16 @@ async def checkout_cart(
     )
     session.add(order)
     await session.flush()
+    record_order_status_event(
+        session=session,
+        order_id=order.id,
+        previous_status=None,
+        new_status=order.status,
+        actor_user_id=user_id,
+        source=StatusEventSource.CHECKOUT,
+        reason_code="order_created",
+        now=checkout_at,
+    )
 
     order_items = tuple(
         OrderItem(
@@ -332,6 +348,17 @@ async def checkout_cart(
         )
         await session.delete(cart_item)
 
+    await session.flush()
+    record_delivery_status_event(
+        session=session,
+        delivery_id=delivery.id,
+        previous_status=None,
+        new_status=delivery.status,
+        actor_user_id=user_id,
+        source=StatusEventSource.CHECKOUT,
+        reason_code="delivery_created",
+        now=checkout_at,
+    )
     await session.flush()
 
     return CheckoutResult(

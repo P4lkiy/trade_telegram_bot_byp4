@@ -20,6 +20,7 @@ from app.db.models.delivery import (
 )
 from app.db.models.payment import PaymentStatus
 from app.db.models.product import Product, ProductVariant
+from app.db.models.status_event import DeliveryStatusEvent, OrderStatusEvent
 from app.db.session import async_session_factory, engine
 from app.services.cash_orders import (
     AdminOrderUnavailableError,
@@ -254,6 +255,69 @@ def test_cash_order_review_payment_and_cancellation_manage_inventory() -> None:
                         )
                     ).one()
                     assert canceled_delivery.status is DeliveryStatus.CANCELED
+                    paid_order_events = tuple(
+                        (
+                            await session.scalars(
+                                select(OrderStatusEvent)
+                                .where(OrderStatusEvent.order_id == paid_order.id)
+                                .order_by(OrderStatusEvent.created_at),
+                            )
+                        ).all(),
+                    )
+                    canceled_order_events = tuple(
+                        (
+                            await session.scalars(
+                                select(OrderStatusEvent).where(
+                                    OrderStatusEvent.order_id == canceled_order.id,
+                                ),
+                            )
+                        ).all(),
+                    )
+                    canceled_delivery_events = tuple(
+                        (
+                            await session.scalars(
+                                select(DeliveryStatusEvent).where(
+                                    DeliveryStatusEvent.delivery_id
+                                    == canceled_delivery.id,
+                                ),
+                            )
+                        ).all(),
+                    )
+                    assert [
+                        (event.previous_status, event.new_status, event.reason_code)
+                        for event in paid_order_events
+                    ] == [
+                        (
+                            OrderStatus.PENDING_REVIEW,
+                            OrderStatus.AWAITING_PAYMENT,
+                            "order_accepted",
+                        ),
+                        (
+                            OrderStatus.AWAITING_PAYMENT,
+                            OrderStatus.PAID,
+                            "cash_payment_confirmed",
+                        ),
+                    ]
+                    assert [
+                        (event.previous_status, event.new_status, event.reason_code)
+                        for event in canceled_order_events
+                    ] == [
+                        (
+                            OrderStatus.PENDING_REVIEW,
+                            OrderStatus.CANCELED,
+                            "order_canceled",
+                        ),
+                    ]
+                    assert [
+                        (event.previous_status, event.new_status, event.reason_code)
+                        for event in canceled_delivery_events
+                    ] == [
+                        (
+                            DeliveryStatus.PENDING,
+                            DeliveryStatus.CANCELED,
+                            "order_canceled",
+                        ),
+                    ]
 
                     expired_order = Order(
                         user_id=customer.id,

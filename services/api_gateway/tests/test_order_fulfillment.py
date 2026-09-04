@@ -4,6 +4,7 @@ from secrets import token_hex
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.db.models.delivery import (
     Delivery,
@@ -13,12 +14,14 @@ from app.db.models.delivery import (
 )
 from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
 from app.db.models.product import Product, ProductVariant
+from app.db.models.status_event import DeliveryStatusEvent, OrderStatusEvent
 from app.db.session import async_session_factory, engine
 from app.services.order_fulfillment import (
     DeliveryTransitionUnavailableError,
     get_admin_order_details,
     update_delivery_status,
 )
+from app.services.status_events import get_order_status_history
 from app.services.users import upsert_telegram_user
 
 
@@ -206,6 +209,84 @@ def test_paid_courier_order_moves_through_delivery_lifecycle() -> None:
                             updated_by_user_id=admin.id,
                             now=now + timedelta(minutes=4),
                         )
+
+                    order_events = tuple(
+                        (
+                            await session.scalars(
+                                select(OrderStatusEvent).where(
+                                    OrderStatusEvent.order_id == order.id,
+                                ),
+                            )
+                        ).all(),
+                    )
+                    delivery_events = tuple(
+                        (
+                            await session.scalars(
+                                select(DeliveryStatusEvent)
+                                .where(
+                                    DeliveryStatusEvent.delivery_id
+                                    == details.delivery.id,
+                                )
+                                .order_by(DeliveryStatusEvent.created_at),
+                            )
+                        ).all(),
+                    )
+                    assert [
+                        (event.previous_status, event.new_status, event.reason_code)
+                        for event in order_events
+                    ] == [
+                        (
+                            OrderStatus.PAID,
+                            OrderStatus.FULFILLED,
+                            "delivery_delivered",
+                        ),
+                    ]
+                    history = await get_order_status_history(
+                        session=session,
+                        order_id=order.id,
+                    )
+                    assert history is not None
+                    assert history.order_events == order_events
+                    assert history.delivery_events == delivery_events
+                    assert [
+                        (
+                            event.previous_status,
+                            event.new_status,
+                            event.reason_code,
+                            event.tracking_number,
+                            event.actor_user_id,
+                        )
+                        for event in delivery_events
+                    ] == [
+                        (
+                            DeliveryStatus.PENDING,
+                            DeliveryStatus.READY,
+                            "delivery_ready",
+                            None,
+                            admin.id,
+                        ),
+                        (
+                            DeliveryStatus.READY,
+                            DeliveryStatus.SHIPPED,
+                            "delivery_shipped",
+                            "TRACK-123",
+                            admin.id,
+                        ),
+                        (
+                            DeliveryStatus.SHIPPED,
+                            DeliveryStatus.SHIPPED,
+                            "tracking_number_updated",
+                            "TRACK-456",
+                            admin.id,
+                        ),
+                        (
+                            DeliveryStatus.SHIPPED,
+                            DeliveryStatus.DELIVERED,
+                            "delivery_delivered",
+                            "TRACK-456",
+                            admin.id,
+                        ),
+                    ]
                 finally:
                     await session.rollback()
         finally:

@@ -14,8 +14,10 @@ from app.db.models.order import (
 from app.db.models.inventory import InventoryMovementType
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
+from app.db.models.status_event import StatusEventSource
 from app.payment_providers.base import ProviderPaymentCreateResult
 from app.services.inventory import apply_inventory_movement
+from app.services.status_events import record_order_status_event
 
 
 class OrderPaymentUnavailableError(ValueError):
@@ -373,9 +375,20 @@ async def mark_payment_succeeded(
             reason="Payment confirmed by provider",
         )
 
+    previous_order_status = order.status
     payment.status = PaymentStatus.SUCCEEDED
     payment.succeeded_at = payment_confirmation_at
     order.status = OrderStatus.PAID
+    record_order_status_event(
+        session=session,
+        order_id=order.id,
+        previous_status=previous_order_status,
+        new_status=order.status,
+        actor_user_id=None,
+        source=StatusEventSource.PAYMENT_PROVIDER,
+        reason_code="payment_confirmed",
+        now=payment_confirmation_at,
+    )
     await session.flush()
 
     return PaymentWebhookResult(

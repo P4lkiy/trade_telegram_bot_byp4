@@ -8,7 +8,13 @@ from app.db.models.order import Order, OrderItem, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
 from app.db.models.inventory import InventoryMovementType
+from app.db.models.delivery import Delivery, DeliveryStatus
 from app.services.inventory import apply_inventory_movement
+from app.db.models.status_event import StatusEventSource
+from app.services.status_events import (
+    record_delivery_status_event,
+    record_order_status_event,
+)
 
 
 class OrderReservationIntegrityError(RuntimeError):
@@ -108,8 +114,41 @@ async def expire_pending_orders(
     for payment in payments:
         payment.status = PaymentStatus.CANCELED
 
+    deliveries_statement = (
+        select(Delivery).where(Delivery.order_id.in_(order_ids)).with_for_update()
+    )
+    deliveries = tuple((await session.scalars(deliveries_statement)).all())
+    for delivery in deliveries:
+        if delivery.status is DeliveryStatus.CANCELED:
+            continue
+
+        previous_delivery_status = delivery.status
+        delivery.status = DeliveryStatus.CANCELED
+        record_delivery_status_event(
+            session=session,
+            delivery_id=delivery.id,
+            previous_status=previous_delivery_status,
+            new_status=delivery.status,
+            actor_user_id=None,
+            source=StatusEventSource.SYSTEM,
+            reason_code="reservation_expired",
+            tracking_number=delivery.tracking_number,
+            now=now,
+        )
+
     for order in orders:
+        previous_order_status = order.status
         order.status = OrderStatus.EXPIRED
+        record_order_status_event(
+            session=session,
+            order_id=order.id,
+            previous_status=previous_order_status,
+            new_status=order.status,
+            actor_user_id=None,
+            source=StatusEventSource.SYSTEM,
+            reason_code="reservation_expired",
+            now=now,
+        )
 
     await session.flush()
 

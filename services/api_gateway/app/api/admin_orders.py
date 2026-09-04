@@ -14,6 +14,7 @@ from app.db.models.delivery import DeliveryMethodKind, DeliveryStatus
 from app.db.models.notification import NotificationEventType
 from app.db.models.order import OrderPaymentMethod, OrderStatus
 from app.db.models.payment import PaymentStatus
+from app.db.models.status_event import StatusEventSource
 from app.db.models.user import User
 from app.db.session import get_db_session
 from app.services.cash_orders import (
@@ -40,6 +41,7 @@ from app.services.order_notifications import (
     OrderNotificationRecipientNotFoundError,
     enqueue_customer_order_notification,
 )
+from app.services.status_events import OrderStatusHistory, get_order_status_history
 from app.security.delivery_pii import (
     DeliveryPiiCiphertextError,
     DeliveryPiiEncryptionKeyError,
@@ -160,6 +162,31 @@ class DeliveryStatusUpdateResponse(BaseModel):
     shipped_at: datetime | None
     delivered_at: datetime | None
     updated_by_user_id: UUID | None
+
+
+class OrderStatusEventResponse(BaseModel):
+    previous_status: OrderStatus | None
+    new_status: OrderStatus
+    actor_user_id: UUID | None
+    source: StatusEventSource
+    reason_code: str | None
+    created_at: datetime
+
+
+class DeliveryStatusEventResponse(BaseModel):
+    previous_status: DeliveryStatus | None
+    new_status: DeliveryStatus
+    actor_user_id: UUID | None
+    source: StatusEventSource
+    reason_code: str | None
+    tracking_number: str | None
+    created_at: datetime
+
+
+class AdminOrderStatusHistoryResponse(BaseModel):
+    order_id: UUID
+    order_events: list[OrderStatusEventResponse]
+    delivery_events: list[DeliveryStatusEventResponse]
 
 
 class PendingReviewOrderListResponse(BaseModel):
@@ -300,6 +327,38 @@ def build_delivery_status_update_response(
     )
 
 
+def build_admin_order_status_history_response(
+    order_id: UUID,
+    history: OrderStatusHistory,
+) -> AdminOrderStatusHistoryResponse:
+    return AdminOrderStatusHistoryResponse(
+        order_id=order_id,
+        order_events=[
+            OrderStatusEventResponse(
+                previous_status=event.previous_status,
+                new_status=event.new_status,
+                actor_user_id=event.actor_user_id,
+                source=event.source,
+                reason_code=event.reason_code,
+                created_at=event.created_at,
+            )
+            for event in history.order_events
+        ],
+        delivery_events=[
+            DeliveryStatusEventResponse(
+                previous_status=event.previous_status,
+                new_status=event.new_status,
+                actor_user_id=event.actor_user_id,
+                source=event.source,
+                reason_code=event.reason_code,
+                tracking_number=event.tracking_number,
+                created_at=event.created_at,
+            )
+            for event in history.delivery_events
+        ],
+    )
+
+
 def decrypt_delivery_value(encrypted_value: str | None) -> str | None:
     if encrypted_value is None:
         return None
@@ -374,6 +433,41 @@ async def get_admin_order(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Service temporarily unavailable",
         ) from error
+
+
+@router.get(
+    "/{order_id}/status-history",
+    response_model=AdminOrderStatusHistoryResponse,
+)
+async def get_admin_order_status_history(
+    order_id: UUID,
+    response: Response,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminOrderStatusHistoryResponse:
+    response.headers["Cache-Control"] = "no-store"
+
+    try:
+        history = await get_order_status_history(
+            session=db_session,
+            order_id=order_id,
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    if history is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found",
+        )
+
+    return build_admin_order_status_history_response(
+        order_id=order_id,
+        history=history,
+    )
 
 
 @router.post("/{order_id}/accept", response_model=AdminOrderResponse)

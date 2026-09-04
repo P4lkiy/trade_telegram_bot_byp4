@@ -8,6 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.delivery import Delivery, DeliveryMethodKind, DeliveryStatus
 from app.db.models.order import Order, OrderItem, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
+from app.db.models.status_event import StatusEventSource
+from app.services.status_events import (
+    record_delivery_status_event,
+    record_order_status_event,
+)
 
 
 class AdminOrderDetailsNotFoundError(ValueError):
@@ -119,6 +124,17 @@ async def update_delivery_status(
         if tracking_number is not None and tracking_number != delivery.tracking_number:
             delivery.tracking_number = tracking_number
             delivery.updated_by_user_id = updated_by_user_id
+            record_delivery_status_event(
+                session=session,
+                delivery_id=delivery.id,
+                previous_status=delivery.status,
+                new_status=delivery.status,
+                actor_user_id=updated_by_user_id,
+                source=StatusEventSource.ADMIN,
+                reason_code="tracking_number_updated",
+                tracking_number=delivery.tracking_number,
+                now=now,
+            )
             await session.flush()
             return DeliveryStatusUpdate(
                 order=order,
@@ -146,6 +162,8 @@ async def update_delivery_status(
     if delivery_status not in allowed_next_statuses:
         raise DeliveryTransitionUnavailableError("Delivery transition is unavailable")
 
+    previous_delivery_status = delivery.status
+    previous_order_status = order.status
     delivery.status = delivery_status
     if tracking_number is not None:
         delivery.tracking_number = tracking_number
@@ -157,6 +175,29 @@ async def update_delivery_status(
     if delivery_status is DeliveryStatus.DELIVERED:
         delivery.delivered_at = now
         order.status = OrderStatus.FULFILLED
+
+    record_delivery_status_event(
+        session=session,
+        delivery_id=delivery.id,
+        previous_status=previous_delivery_status,
+        new_status=delivery.status,
+        actor_user_id=updated_by_user_id,
+        source=StatusEventSource.ADMIN,
+        reason_code=f"delivery_{delivery_status.value}",
+        tracking_number=delivery.tracking_number,
+        now=now,
+    )
+    if order.status is not previous_order_status:
+        record_order_status_event(
+            session=session,
+            order_id=order.id,
+            previous_status=previous_order_status,
+            new_status=order.status,
+            actor_user_id=updated_by_user_id,
+            source=StatusEventSource.ADMIN,
+            reason_code="delivery_delivered",
+            now=now,
+        )
 
     await session.flush()
 

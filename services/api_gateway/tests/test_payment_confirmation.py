@@ -10,6 +10,7 @@ from app.db.models.inventory import InventoryMovement, InventoryMovementType
 from app.db.models.order import Order, OrderItem, OrderStatus
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import Product, ProductVariant
+from app.db.models.status_event import OrderStatusEvent
 from app.db.session import async_session_factory, engine
 from app.services.payments import (
     PaymentWebhookValidationError,
@@ -129,6 +130,35 @@ def test_payment_confirmation_commits_inventory_once() -> None:
                     assert movements[0].reserved_quantity_delta == -2
                     assert movements[0].stock_quantity_after == 3
                     assert movements[0].reserved_quantity_after == 0
+                    order_events = tuple(
+                        (
+                            await session.scalars(
+                                select(OrderStatusEvent).where(
+                                    OrderStatusEvent.order_id == order.id,
+                                ),
+                            )
+                        ).all(),
+                    )
+                    assert [
+                        (
+                            event.previous_status,
+                            event.new_status,
+                            event.actor_user_id,
+                            event.source,
+                            event.reason_code,
+                            event.created_at,
+                        )
+                        for event in order_events
+                    ] == [
+                        (
+                            OrderStatus.PENDING_PAYMENT,
+                            OrderStatus.PAID,
+                            None,
+                            "payment_provider",
+                            "payment_confirmed",
+                            provider_paid_at,
+                        ),
+                    ]
 
                     duplicate_result = await mark_payment_succeeded(
                         session=session,
