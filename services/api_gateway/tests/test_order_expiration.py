@@ -5,7 +5,8 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from app.db.models.order import Order, OrderItem, OrderStatus
+from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
+from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import Product, ProductVariant
 from app.db.session import async_session_factory, engine
 from app.services.order_expiration import expire_pending_orders
@@ -15,7 +16,7 @@ from app.services.users import upsert_telegram_user
 def test_expire_pending_orders_releases_only_expired_reservations() -> None:
     async def scenario() -> None:
         suffix = token_hex(6)
-        now = datetime.now(UTC)
+        now = datetime(2000, 1, 1, tzinfo=UTC)
 
         try:
             async with async_session_factory() as session:
@@ -70,15 +71,31 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                         reserved_quantity=3,
                         is_active=True,
                     )
+                    expired_cash_variant = ProductVariant(
+                        product_id=product.id,
+                        sku=f"EXPIRED-CASH-{suffix}",
+                        title="Expired cash variant",
+                        price_amount=1000,
+                        cost_amount=500,
+                        currency="EUR",
+                        stock_quantity=10,
+                        reserved_quantity=1,
+                        is_active=True,
+                    )
                     session.add_all(
-                        [expired_variant, future_variant, paid_variant],
+                        [
+                            expired_variant,
+                            future_variant,
+                            paid_variant,
+                            expired_cash_variant,
+                        ],
                     )
                     await session.flush()
 
                     expired_order = Order(
                         user_id=user.id,
                         idempotency_key=uuid4(),
-                        status=OrderStatus.PENDING_PAYMENT,
+                        status=OrderStatus.PENDING_REVIEW,
                         currency="EUR",
                         items_total_amount=2000,
                         delivery_amount=0,
@@ -105,8 +122,38 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                         total_amount=3000,
                         reservation_expires_at=now - timedelta(minutes=1),
                     )
-                    session.add_all([expired_order, future_order, paid_order])
+                    expired_cash_order = Order(
+                        user_id=user.id,
+                        idempotency_key=uuid4(),
+                        status=OrderStatus.PENDING_REVIEW,
+                        payment_method=OrderPaymentMethod.CASH,
+                        currency="EUR",
+                        items_total_amount=1000,
+                        delivery_amount=0,
+                        total_amount=1000,
+                        reservation_expires_at=now - timedelta(minutes=1),
+                    )
+                    session.add_all(
+                        [
+                            expired_order,
+                            future_order,
+                            paid_order,
+                            expired_cash_order,
+                        ],
+                    )
                     await session.flush()
+
+                    payment = Payment(
+                        order_id=expired_order.id,
+                        idempotency_key=uuid4(),
+                        provider="mock",
+                        status=PaymentStatus.PENDING,
+                        provider_payment_id=f"mock-expiration-{suffix}",
+                        payment_url="https://payments.example.test/mock/expiration",
+                        amount=2000,
+                        currency="EUR",
+                    )
+                    session.add(payment)
 
                     session.add_all(
                         [
@@ -149,6 +196,19 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                                 line_cost_amount=1500,
                                 currency="EUR",
                             ),
+                            OrderItem(
+                                order_id=expired_cash_order.id,
+                                product_variant_id=expired_cash_variant.id,
+                                product_title=product.title,
+                                variant_title=expired_cash_variant.title,
+                                sku=expired_cash_variant.sku,
+                                quantity=1,
+                                unit_price_amount=1000,
+                                unit_cost_amount=500,
+                                line_total_amount=1000,
+                                line_cost_amount=500,
+                                currency="EUR",
+                            ),
                         ],
                     )
                     await session.flush()
@@ -159,15 +219,19 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                         limit=10,
                     )
 
-                    assert [order.id for order in expired_orders] == [
+                    assert {order.id for order in expired_orders} == {
                         expired_order.id,
-                    ]
+                        expired_cash_order.id,
+                    }
                     assert expired_order.status is OrderStatus.EXPIRED
+                    assert expired_cash_order.status is OrderStatus.EXPIRED
+                    assert payment.status is PaymentStatus.CANCELED
                     assert future_order.status is OrderStatus.PENDING_PAYMENT
                     assert paid_order.status is OrderStatus.PAID
                     assert expired_variant.reserved_quantity == 0
                     assert future_variant.reserved_quantity == 1
                     assert paid_variant.reserved_quantity == 3
+                    assert expired_cash_variant.reserved_quantity == 0
 
                     second_run = await expire_pending_orders(
                         session=session,
@@ -186,6 +250,7 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                                             expired_variant.id,
                                             future_variant.id,
                                             paid_variant.id,
+                                            expired_cash_variant.id,
                                         ],
                                     ),
                                 )
@@ -199,6 +264,7 @@ def test_expire_pending_orders_releases_only_expired_reservations() -> None:
                         expired_variant.sku: 0,
                         future_variant.sku: 1,
                         paid_variant.sku: 3,
+                        expired_cash_variant.sku: 0,
                     }
                 finally:
                     await session.rollback()

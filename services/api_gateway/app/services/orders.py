@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.cart import CartItem
 from app.db.models.delivery import Delivery, DeliveryMethod, DeliveryMethodKind
-from app.db.models.order import Order, OrderItem
+from app.db.models.order import Order, OrderItem, OrderPaymentMethod, OrderStatus
 from app.db.models.product import Product, ProductVariant
 from app.security.delivery_pii import encrypt_delivery_pii
 from app.services.carts import get_cart_by_user_id
@@ -100,9 +100,14 @@ async def checkout_cart(
     reservation_ttl_seconds: int,
     delivery_details: CheckoutDeliveryDetails,
     delivery_pii_encryption_key: str | None,
+    payment_method: OrderPaymentMethod = OrderPaymentMethod.CRYPTO,
+    cash_reservation_ttl_seconds: int = 3600,
 ) -> CheckoutResult:
     if reservation_ttl_seconds <= 0:
         raise ValueError("reservation_ttl_seconds must be positive")
+
+    if cash_reservation_ttl_seconds <= 0:
+        raise ValueError("cash_reservation_ttl_seconds must be positive")
 
     existing_result = await get_checkout_result_by_idempotency_key(
         session=session,
@@ -259,13 +264,17 @@ async def checkout_cart(
         cart_item.quantity * variant.price_amount for cart_item, variant, _ in cart_rows
     )
     delivery_amount = delivery_method.price_amount
-    reservation_expires_at = datetime.now(UTC) + timedelta(
-        seconds=reservation_ttl_seconds,
+    is_cash_payment = payment_method is OrderPaymentMethod.CASH
+    reservation_ttl = (
+        cash_reservation_ttl_seconds if is_cash_payment else reservation_ttl_seconds
     )
+    reservation_expires_at = datetime.now(UTC) + timedelta(seconds=reservation_ttl)
 
     order = Order(
         user_id=user_id,
         idempotency_key=idempotency_key,
+        payment_method=payment_method,
+        status=OrderStatus.PENDING_REVIEW,
         currency=currency,
         items_total_amount=items_total_amount,
         delivery_amount=delivery_amount,

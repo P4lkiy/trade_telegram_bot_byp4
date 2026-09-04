@@ -116,7 +116,7 @@ def test_checkout_creates_order_reserves_inventory_and_is_idempotent() -> None:
                     )
 
                     assert result.is_idempotent_replay is False
-                    assert result.order.status is OrderStatus.PENDING_PAYMENT
+                    assert result.order.status is OrderStatus.PENDING_REVIEW
                     assert result.order.currency == "EUR"
                     assert result.order.items_total_amount == 559500
                     assert result.order.delivery_amount == 2500

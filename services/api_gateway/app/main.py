@@ -7,9 +7,11 @@ from app.api.delivery_methods import router as delivery_methods_router
 from app.api.me import router as me_router
 from app.api.admin_delivery_methods import router as admin_delivery_methods_router
 from app.api.orders import router as orders_router
+from app.api.order_history import router as order_history_router
 from app.api.payment_webhooks import router as payment_webhooks_router
 from app.api.webhooks import router as webhooks_router
 from app.api.admin_access_codes import router as admin_access_codes_router
+from app.api.admin_orders import router as admin_orders_router
 from app.api.catalog import router as catalog_router
 from app.api.carts import router as carts_router
 from app.core.config import settings
@@ -23,9 +25,11 @@ app.include_router(access_codes_router)
 app.include_router(admin_products_router)
 app.include_router(admin_delivery_methods_router)
 app.include_router(admin_access_codes_router)
+app.include_router(admin_orders_router)
 app.include_router(catalog_router)
 app.include_router(carts_router)
 app.include_router(orders_router)
+app.include_router(order_history_router)
 app.include_router(payment_webhooks_router)
 
 

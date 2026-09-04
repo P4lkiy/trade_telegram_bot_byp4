@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.api import payment_webhooks as payment_webhooks_api
 from app.core.config import settings
+from app.db.models.notification import NotificationEventType
 from app.db.session import get_db_session
 from app.main import app
 from app.security.mock_payment_webhook import (
@@ -59,6 +60,8 @@ def fake_payment_webhooks_api(
             is_duplicate=False,
         ),
     )
+    enqueue_customer_notification = AsyncMock()
+    db_session.enqueue_customer_notification = enqueue_customer_notification
 
     async def override_get_db_session():
         yield db_session
@@ -67,6 +70,11 @@ def fake_payment_webhooks_api(
         payment_webhooks_api,
         "mark_payment_succeeded",
         mark_succeeded,
+    )
+    monkeypatch.setattr(
+        payment_webhooks_api,
+        "enqueue_customer_order_notification",
+        enqueue_customer_notification,
     )
     app.dependency_overrides[get_db_session] = override_get_db_session
 
@@ -115,6 +123,11 @@ def test_mock_payment_webhook_confirms_payment(
         currency="EUR",
         now=ANY,
     )
+    db_session.enqueue_customer_notification.assert_awaited_once_with(
+        session=db_session,
+        order=mark_succeeded.return_value.order,
+        event_type=NotificationEventType.ORDER_PAID,
+    )
     assert mark_succeeded.await_args.kwargs["now"].tzinfo is UTC
     db_session.commit.assert_awaited_once_with()
     db_session.rollback.assert_not_awaited()
@@ -135,6 +148,8 @@ def test_mock_payment_webhook_accepts_duplicate_delivery(
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "is_duplicate": True}
+    db_session = fake_payment_webhooks_api[0]
+    db_session.enqueue_customer_notification.assert_not_awaited()
 
 
 def test_mock_payment_webhook_rejects_invalid_payload_after_signature(

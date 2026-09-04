@@ -21,6 +21,7 @@ from app.db.models.user import enum_values
 
 
 class PaymentStatus(StrEnum):
+    CREATING = "creating"
     PENDING = "pending"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -70,14 +71,19 @@ class Payment(Base):
             name="payment_status",
             values_callable=enum_values,
         ),
-        default=PaymentStatus.PENDING,
-        server_default=PaymentStatus.PENDING.value,
+        default=PaymentStatus.CREATING,
+        server_default=PaymentStatus.CREATING.value,
         index=True,
     )
     amount: Mapped[int] = mapped_column(Integer)
     currency: Mapped[str] = mapped_column(String(3))
     payment_url: Mapped[str | None] = mapped_column(Text)
     failure_code: Mapped[str | None] = mapped_column(String(128))
+    confirmed_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+    )
     succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(

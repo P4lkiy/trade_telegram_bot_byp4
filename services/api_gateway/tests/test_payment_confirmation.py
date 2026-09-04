@@ -85,6 +85,7 @@ def test_payment_confirmation_commits_inventory_once() -> None:
                         order_id=order.id,
                         idempotency_key=uuid4(),
                         provider="mock",
+                        status=PaymentStatus.PENDING,
                         provider_payment_id=f"mock-{suffix}",
                         payment_url="https://payments.example.test/mock/payment-1",
                         amount=2000,
@@ -93,18 +94,20 @@ def test_payment_confirmation_commits_inventory_once() -> None:
                     session.add_all([order_item, payment])
                     await session.flush()
 
+                    provider_paid_at = now + timedelta(minutes=2)
                     result = await mark_payment_succeeded(
                         session=session,
                         provider="mock",
                         provider_payment_id=payment.provider_payment_id,
                         amount=2000,
                         currency="EUR",
-                        now=now,
+                        now=now + timedelta(minutes=20),
+                        provider_paid_at=provider_paid_at,
                     )
 
                     assert result.is_duplicate is False
                     assert payment.status is PaymentStatus.SUCCEEDED
-                    assert payment.succeeded_at == now
+                    assert payment.succeeded_at == provider_paid_at
                     assert order.status is OrderStatus.PAID
                     assert variant.stock_quantity == 3
                     assert variant.reserved_quantity == 0
@@ -129,6 +132,17 @@ def test_payment_confirmation_commits_inventory_once() -> None:
                             amount=1999,
                             currency="EUR",
                             now=now,
+                        )
+
+                    with pytest.raises(PaymentWebhookValidationError):
+                        await mark_payment_succeeded(
+                            session=session,
+                            provider="mock",
+                            provider_payment_id=payment.provider_payment_id,
+                            amount=2000,
+                            currency="EUR",
+                            now=now,
+                            expected_payment_id=uuid4(),
                         )
                 finally:
                     await session.rollback()

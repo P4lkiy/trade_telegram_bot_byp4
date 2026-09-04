@@ -17,3 +17,9 @@ class MockPaymentProvider:
             provider_payment_id=f"mock-{payment_id}",
             payment_url=f"https://payments.example.test/mock/{payment_id}",
         )
+
+    async def recover_payment(
+        self,
+        request: ProviderPaymentCreateRequest,
+    ) -> ProviderPaymentCreateResult | None:
+        return await self.create_payment(request)

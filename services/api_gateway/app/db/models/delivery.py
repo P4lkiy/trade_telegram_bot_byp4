@@ -170,6 +170,11 @@ class Delivery(Base):
     address_encrypted: Mapped[str | None] = mapped_column(Text)
     pickup_point_code: Mapped[str | None] = mapped_column(String(128))
     tracking_number: Mapped[str | None] = mapped_column(String(128))
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+    )
 
     shipped_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),

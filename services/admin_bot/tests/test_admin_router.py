@@ -9,17 +9,26 @@ from aiogram.enums import ParseMode
 
 from app.clients.api_gateway import (
     AdminActor,
+    AdminOrder,
     ApiGatewayAuthenticationError,
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
     IssuedAccessCode,
+    PendingReviewOrder,
+    PendingReviewOrderItem,
 )
-from app.routers.admin import handle_create_access_code
+from app.routers.admin import (
+    handle_accept_order,
+    handle_create_access_code,
+    handle_list_pending_review_orders,
+)
 
 
 class FakeApiGatewayClient:
     def __init__(self) -> None:
         self.create_access_code = AsyncMock()
+        self.get_pending_review_orders = AsyncMock()
+        self.accept_order = AsyncMock()
 
 
 def build_message() -> SimpleNamespace:
@@ -120,5 +129,82 @@ def test_handle_create_access_code_ignores_missing_telegram_user() -> None:
 
         api_gateway_client.create_access_code.assert_not_awaited()
         message.answer.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_handle_list_pending_review_orders_formats_order_summary() -> None:
+    async def scenario() -> None:
+        message = build_message()
+        api_gateway_client = FakeApiGatewayClient()
+        api_gateway_client.get_pending_review_orders.return_value = (
+            PendingReviewOrder(
+                id=UUID("00000000-0000-0000-0000-000000000040"),
+                payment_method="cash",
+                total_amount=262300,
+                currency="EUR",
+                delivery_title="Store pickup",
+                pickup_point_code="store-1",
+                items=(
+                    PendingReviewOrderItem(
+                        product_title="Pod device",
+                        variant_title="Mango, 20 mg",
+                        quantity=2,
+                    ),
+                ),
+            ),
+        )
+
+        await handle_list_pending_review_orders(
+            message=message,
+            api_gateway_client=api_gateway_client,
+        )
+
+        message.answer.assert_awaited_once_with(
+            "Заказ 00000000-0000-0000-0000-000000000040\n"
+            "Оплата: cash\n"
+            "Сумма: 262300 EUR\n"
+            "Доставка: Store pickup\n"
+            "Пункт выдачи: store-1\n"
+            "Товары:\n"
+            "- 2 x Pod device (Mango, 20 mg)",
+        )
+
+    asyncio.run(scenario())
+
+
+def test_handle_accept_order_sends_admin_actor() -> None:
+    async def scenario() -> None:
+        message = build_message()
+        api_gateway_client = FakeApiGatewayClient()
+        order_id = UUID("00000000-0000-0000-0000-000000000040")
+        api_gateway_client.accept_order.return_value = AdminOrder(
+            id=order_id,
+            status="awaiting_payment",
+            payment_method="cash",
+            payment_status="pending",
+        )
+
+        await handle_accept_order(
+            message=message,
+            api_gateway_client=api_gateway_client,
+            order_id=order_id,
+        )
+
+        api_gateway_client.accept_order.assert_awaited_once_with(
+            order_id=order_id,
+            admin=AdminActor(
+                telegram_user_id=123,
+                telegram_username="mark_admin",
+                first_name="Mark",
+                last_name=None,
+                language_code="ru",
+            ),
+        )
+        message.answer.assert_awaited_once_with(
+            "Заказ 00000000-0000-0000-0000-000000000040 принят в обработку.\n"
+            "Статус заказа: awaiting_payment.\n"
+            "Статус оплаты: pending.",
+        )
 
     asyncio.run(scenario())

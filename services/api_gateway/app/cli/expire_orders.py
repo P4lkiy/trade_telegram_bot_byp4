@@ -3,7 +3,9 @@ import asyncio
 from datetime import UTC, datetime
 
 from app.db.session import async_session_factory, engine
+from app.db.models.notification import NotificationEventType
 from app.services.order_expiration import expire_pending_orders
+from app.services.order_notifications import enqueue_customer_order_notification
 
 
 def positive_int(value: str) -> int:
@@ -25,6 +27,12 @@ async def expire_orders(batch_size: int) -> int:
                     now=datetime.now(UTC),
                     limit=batch_size,
                 )
+                for order in expired_orders:
+                    await enqueue_customer_order_notification(
+                        session=session,
+                        order=order,
+                        event_type=NotificationEventType.ORDER_EXPIRED,
+                    )
                 await session.commit()
 
             expired_orders_count += len(expired_orders)

@@ -5,13 +5,26 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models.order import Order, OrderItem, OrderStatus
+from app.db.models.order import (
+    Order,
+    OrderItem,
+    OrderPaymentMethod,
+    OrderStatus,
+)
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
-from app.payment_providers.base import PaymentProvider, ProviderPaymentCreateRequest
+from app.payment_providers.base import ProviderPaymentCreateResult
 
 
 class OrderPaymentUnavailableError(ValueError):
+    pass
+
+
+class PaymentCreationUnavailableError(ValueError):
+    pass
+
+
+class PaymentCreationStateError(RuntimeError):
     pass
 
 
@@ -32,9 +45,17 @@ class PaymentReservationIntegrityError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class CreatePaymentResult:
+class PreparePaymentResult:
     payment: Payment
+    reservation_expires_at: datetime
+    requires_provider_creation: bool
     is_reused_payment: bool
+
+
+@dataclass(frozen=True)
+class CompletePaymentCreationResult:
+    payment: Payment
+    order_is_available: bool
 
 
 @dataclass(frozen=True)
@@ -44,14 +65,14 @@ class PaymentWebhookResult:
     is_duplicate: bool
 
 
-async def create_payment(
+async def prepare_payment(
     session: AsyncSession,
     user_id: UUID,
     order_id: UUID,
     idempotency_key: UUID,
-    provider: PaymentProvider,
+    provider_code: str,
     now: datetime,
-) -> CreatePaymentResult:
+) -> PreparePaymentResult:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
 
@@ -68,6 +89,14 @@ async def create_payment(
     if order is None:
         raise OrderPaymentUnavailableError("Order is unavailable for payment")
 
+    if (
+        order.payment_method is not OrderPaymentMethod.CRYPTO
+        or order.status
+        not in {OrderStatus.AWAITING_PAYMENT, OrderStatus.PENDING_PAYMENT}
+        or order.reservation_expires_at <= now
+    ):
+        raise OrderPaymentUnavailableError("Order is unavailable for payment")
+
     existing_payment_statement = select(Payment).where(
         Payment.order_id == order.id,
         Payment.idempotency_key == idempotency_key,
@@ -75,59 +104,162 @@ async def create_payment(
     existing_payment = (await session.scalars(existing_payment_statement)).one_or_none()
 
     if existing_payment is not None:
-        return CreatePaymentResult(
+        if existing_payment.status in {
+            PaymentStatus.FAILED,
+            PaymentStatus.CANCELED,
+            PaymentStatus.REFUNDED,
+        }:
+            raise PaymentCreationUnavailableError(
+                "Payment creation failed; use a new idempotency key",
+            )
+
+        return PreparePaymentResult(
             payment=existing_payment,
+            reservation_expires_at=order.reservation_expires_at,
+            requires_provider_creation=(
+                existing_payment.status is PaymentStatus.CREATING
+            ),
             is_reused_payment=True,
         )
-
-    if (
-        order.status is not OrderStatus.PENDING_PAYMENT
-        or order.reservation_expires_at <= now
-    ):
-        raise OrderPaymentUnavailableError("Order is unavailable for payment")
 
     pending_payment_statement = (
         select(Payment)
         .where(
             Payment.order_id == order.id,
-            Payment.status == PaymentStatus.PENDING,
+            Payment.status.in_(
+                (
+                    PaymentStatus.CREATING,
+                    PaymentStatus.PENDING,
+                ),
+            ),
         )
         .with_for_update()
     )
     pending_payment = (await session.scalars(pending_payment_statement)).one_or_none()
 
     if pending_payment is not None:
-        return CreatePaymentResult(
+        return PreparePaymentResult(
             payment=pending_payment,
+            reservation_expires_at=order.reservation_expires_at,
+            requires_provider_creation=(
+                pending_payment.status is PaymentStatus.CREATING
+            ),
             is_reused_payment=True,
         )
 
     payment = Payment(
         order_id=order.id,
         idempotency_key=idempotency_key,
-        provider=provider.code,
+        provider=provider_code,
+        status=PaymentStatus.CREATING,
         amount=order.total_amount,
         currency=order.currency,
     )
     session.add(payment)
     await session.flush()
 
-    provider_result = await provider.create_payment(
-        ProviderPaymentCreateRequest(
-            payment_id=payment.id,
-            order_id=order.id,
-            amount=payment.amount,
-            currency=payment.currency,
-        ),
-    )
-    payment.provider_payment_id = provider_result.provider_payment_id
-    payment.payment_url = provider_result.payment_url
-    await session.flush()
-
-    return CreatePaymentResult(
+    return PreparePaymentResult(
         payment=payment,
+        reservation_expires_at=order.reservation_expires_at,
+        requires_provider_creation=True,
         is_reused_payment=False,
     )
+
+
+async def complete_payment_creation(
+    session: AsyncSession,
+    payment_id: UUID,
+    provider_result: ProviderPaymentCreateResult,
+    now: datetime,
+) -> CompletePaymentCreationResult:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+
+    if not provider_result.provider_payment_id or not provider_result.payment_url:
+        raise ValueError("Provider payment result is incomplete")
+
+    payment_lookup_statement = select(Payment).where(Payment.id == payment_id)
+    payment_lookup = (await session.scalars(payment_lookup_statement)).one_or_none()
+    if payment_lookup is None:
+        raise PaymentCreationStateError("Payment is missing")
+
+    order_statement = (
+        select(Order).where(Order.id == payment_lookup.order_id).with_for_update()
+    )
+    order = (await session.scalars(order_statement)).one_or_none()
+    if order is None:
+        raise PaymentCreationStateError("Payment order is missing")
+
+    payment_statement = (
+        select(Payment).where(Payment.id == payment_lookup.id).with_for_update()
+    )
+    payment = (await session.scalars(payment_statement)).one_or_none()
+    if payment is None:
+        raise PaymentCreationStateError("Payment is missing")
+
+    if payment.status is PaymentStatus.PENDING:
+        return CompletePaymentCreationResult(
+            payment=payment,
+            order_is_available=(
+                order.status
+                in {OrderStatus.AWAITING_PAYMENT, OrderStatus.PENDING_PAYMENT}
+                and order.reservation_expires_at > now
+            ),
+        )
+
+    if payment.status is not PaymentStatus.CREATING:
+        raise PaymentCreationStateError("Payment is not being created")
+
+    if (
+        order.status not in {OrderStatus.AWAITING_PAYMENT, OrderStatus.PENDING_PAYMENT}
+        or order.reservation_expires_at <= now
+    ):
+        payment.status = PaymentStatus.FAILED
+        payment.failure_code = "order_unavailable"
+        payment.failed_at = now
+        payment.provider_payment_id = provider_result.provider_payment_id
+        payment.payment_url = None
+        await session.flush()
+
+        return CompletePaymentCreationResult(
+            payment=payment,
+            order_is_available=False,
+        )
+
+    payment.provider_payment_id = provider_result.provider_payment_id
+    payment.payment_url = provider_result.payment_url
+    payment.status = PaymentStatus.PENDING
+    await session.flush()
+
+    return CompletePaymentCreationResult(
+        payment=payment,
+        order_is_available=True,
+    )
+
+
+async def fail_payment_creation(
+    session: AsyncSession,
+    payment_id: UUID,
+    failure_code: str,
+    now: datetime,
+) -> Payment:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+
+    payment_statement = (
+        select(Payment).where(Payment.id == payment_id).with_for_update()
+    )
+    payment = (await session.scalars(payment_statement)).one_or_none()
+    if payment is None:
+        raise PaymentCreationStateError("Payment is missing")
+
+    if payment.status is PaymentStatus.CREATING:
+        payment.status = PaymentStatus.FAILED
+        payment.failure_code = failure_code
+        payment.failed_at = now
+        await session.flush()
+
+    return payment
 
 
 async def mark_payment_succeeded(
@@ -137,9 +269,17 @@ async def mark_payment_succeeded(
     amount: int,
     currency: str,
     now: datetime,
+    expected_payment_id: UUID | None = None,
+    provider_paid_at: datetime | None = None,
 ) -> PaymentWebhookResult:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
+    if provider_paid_at is not None and (
+        provider_paid_at.tzinfo is None or provider_paid_at.utcoffset() is None
+    ):
+        raise ValueError("provider_paid_at must be timezone-aware")
+
+    payment_confirmation_at = provider_paid_at or now
 
     payment_lookup_statement = select(Payment).where(
         Payment.provider == provider,
@@ -149,6 +289,9 @@ async def mark_payment_succeeded(
 
     if payment_lookup is None:
         raise PaymentWebhookNotFoundError("Payment is not found")
+
+    if expected_payment_id is not None and payment_lookup.id != expected_payment_id:
+        raise PaymentWebhookValidationError("Payment payload is invalid")
 
     order_statement = (
         select(Order).where(Order.id == payment_lookup.order_id).with_for_update()
@@ -178,8 +321,8 @@ async def mark_payment_succeeded(
         raise PaymentWebhookValidationError("Payment status is invalid")
 
     if (
-        order.status is not OrderStatus.PENDING_PAYMENT
-        or order.reservation_expires_at <= now
+        order.status not in {OrderStatus.AWAITING_PAYMENT, OrderStatus.PENDING_PAYMENT}
+        or order.reservation_expires_at <= payment_confirmation_at
     ):
         raise PaymentWebhookOrderUnavailableError(
             "Order is unavailable for payment confirmation",
@@ -221,7 +364,7 @@ async def mark_payment_succeeded(
         variant.reserved_quantity -= item.quantity
 
     payment.status = PaymentStatus.SUCCEEDED
-    payment.succeeded_at = now
+    payment.succeeded_at = payment_confirmation_at
     order.status = OrderStatus.PAID
     await session.flush()
 

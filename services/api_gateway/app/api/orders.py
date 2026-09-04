@@ -10,13 +10,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_current_activated_user
 from app.core.config import settings
 from app.db.models.delivery import DeliveryMethodKind, DeliveryStatus
-from app.db.models.order import OrderStatus
+from app.db.models.order import OrderPaymentMethod, OrderStatus
+from app.db.models.notification import NotificationEventType
 from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.user import User
 from app.db.session import get_db_session
 from app.payment_providers.registry import (
     PaymentProviderNotConfiguredError,
     get_payment_provider,
+)
+from app.payment_providers.base import (
+    PaymentProviderCreationUncertainError,
+    PaymentProviderError,
+    ProviderPaymentCreateRequest,
 )
 from app.services.orders import (
     CheckoutCartEmptyError,
@@ -30,9 +36,14 @@ from app.services.orders import (
     CheckoutResult,
     checkout_cart,
 )
+from app.services.order_notifications import enqueue_admin_order_notifications
 from app.services.payments import (
+    PaymentCreationStateError,
+    PaymentCreationUnavailableError,
     OrderPaymentUnavailableError,
-    create_payment,
+    complete_payment_creation,
+    fail_payment_creation,
+    prepare_payment,
 )
 
 
@@ -48,6 +59,7 @@ class CheckoutDeliveryDetailsRequest(BaseModel):
 class CheckoutRequest(BaseModel):
     delivery_method_id: UUID
     delivery: CheckoutDeliveryDetailsRequest
+    payment_method: OrderPaymentMethod
 
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -77,6 +89,7 @@ class CheckoutDeliveryResponse(BaseModel):
 class CheckoutResponse(BaseModel):
     id: UUID
     status: OrderStatus
+    payment_method: OrderPaymentMethod
     currency: str
     items_total_amount: int
     delivery_amount: int
@@ -99,6 +112,7 @@ def build_checkout_response(result: CheckoutResult) -> CheckoutResponse:
     return CheckoutResponse(
         id=result.order.id,
         status=result.order.status,
+        payment_method=result.order.payment_method,
         currency=result.order.currency,
         items_total_amount=result.order.items_total_amount,
         delivery_amount=result.order.delivery_amount,
@@ -172,7 +186,16 @@ async def checkout_current_cart(
                 if settings.delivery_pii_encryption_key is not None
                 else None
             ),
+            payment_method=payload.payment_method,
+            cash_reservation_ttl_seconds=(settings.cash_order_reservation_ttl_seconds),
         )
+        if not result.is_idempotent_replay:
+            await enqueue_admin_order_notifications(
+                session=db_session,
+                order=result.order,
+                event_type=NotificationEventType.ORDER_PENDING_REVIEW,
+                admin_telegram_user_ids=settings.admin_telegram_user_ids,
+            )
         await db_session.commit()
     except CheckoutCartEmptyError as error:
         await db_session.rollback()
@@ -240,16 +263,16 @@ async def create_order_payment(
 ) -> PaymentResponse:
     try:
         provider = get_payment_provider(settings.payment_provider)
-        result = await create_payment(
+        preparation = await prepare_payment(
             session=db_session,
             user_id=current_user.id,
             order_id=order_id,
             idempotency_key=idempotency_key,
-            provider=provider,
+            provider_code=provider.code,
             now=datetime.now(UTC),
         )
         await db_session.commit()
-    except OrderPaymentUnavailableError as error:
+    except (OrderPaymentUnavailableError, PaymentCreationUnavailableError) as error:
         await db_session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -268,7 +291,81 @@ async def create_order_payment(
             detail="Service temporarily unavailable",
         ) from error
 
-    if result.is_reused_payment:
+    if not preparation.requires_provider_creation:
+        response.status_code = status.HTTP_200_OK
+        return build_payment_response(preparation.payment)
+
+    provider_request = ProviderPaymentCreateRequest(
+        payment_id=preparation.payment.id,
+        order_id=preparation.payment.order_id,
+        amount=preparation.payment.amount,
+        currency=preparation.payment.currency,
+        reservation_expires_at=preparation.reservation_expires_at,
+    )
+
+    try:
+        if preparation.is_reused_payment:
+            provider_result = await provider.recover_payment(provider_request)
+            if provider_result is None:
+                raise PaymentProviderCreationUncertainError(
+                    "Payment creation is still being recovered",
+                )
+        else:
+            provider_result = await provider.create_payment(provider_request)
+    except PaymentProviderCreationUncertainError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Payment creation is still being processed",
+        ) from error
+    except PaymentProviderError as error:
+        if preparation.is_reused_payment:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Payment creation is still being processed",
+            ) from error
+
+        try:
+            await fail_payment_creation(
+                session=db_session,
+                payment_id=preparation.payment.id,
+                failure_code="provider_unavailable",
+                now=datetime.now(UTC),
+            )
+            await db_session.commit()
+        except (PaymentCreationStateError, SQLAlchemyError) as failure_error:
+            await db_session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Service temporarily unavailable",
+            ) from failure_error
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    try:
+        completion = await complete_payment_creation(
+            session=db_session,
+            payment_id=preparation.payment.id,
+            provider_result=provider_result,
+            now=datetime.now(UTC),
+        )
+        await db_session.commit()
+    except (PaymentCreationStateError, SQLAlchemyError) as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    if not completion.order_is_available:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order is unavailable for payment",
+        )
+
+    if preparation.is_reused_payment:
         response.status_code = status.HTTP_200_OK
 
-    return build_payment_response(result.payment)
+    return build_payment_response(completion.payment)

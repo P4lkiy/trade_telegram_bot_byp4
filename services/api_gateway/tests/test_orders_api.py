@@ -11,7 +11,8 @@ from app.api import orders as orders_api
 from app.api.dependencies import get_current_activated_user
 from app.core.config import settings
 from app.db.models.delivery import DeliveryMethodKind, DeliveryStatus
-from app.db.models.order import OrderStatus
+from app.db.models.notification import NotificationEventType
+from app.db.models.order import OrderPaymentMethod, OrderStatus
 from app.db.session import get_db_session
 from app.main import app
 from app.services.orders import (
@@ -44,7 +45,8 @@ def build_checkout_result(
     return CheckoutResult(
         order=SimpleNamespace(
             id=ORDER_ID,
-            status=OrderStatus.PENDING_PAYMENT,
+            status=OrderStatus.PENDING_REVIEW,
+            payment_method=OrderPaymentMethod.CASH,
             currency="EUR",
             items_total_amount=259800,
             delivery_amount=2500,
@@ -82,6 +84,8 @@ def fake_orders_api(
 ) -> tuple[FakeDbSession, AsyncMock]:
     db_session = FakeDbSession()
     checkout = AsyncMock(return_value=build_checkout_result())
+    enqueue_admin_notifications = AsyncMock()
+    db_session.enqueue_admin_notifications = enqueue_admin_notifications
 
     async def override_get_current_activated_user():
         return SimpleNamespace(id=USER_ID)
@@ -90,6 +94,11 @@ def fake_orders_api(
         yield db_session
 
     monkeypatch.setattr(orders_api, "checkout_cart", checkout)
+    monkeypatch.setattr(
+        orders_api,
+        "enqueue_admin_order_notifications",
+        enqueue_admin_notifications,
+    )
     monkeypatch.setattr(orders_api.settings, "delivery_pii_encryption_key", None)
     app.dependency_overrides[get_current_activated_user] = (
         override_get_current_activated_user
@@ -111,6 +120,7 @@ def checkout_payload() -> dict[str, object]:
     return {
         "delivery_method_id": str(DELIVERY_METHOD_ID),
         "delivery": {"pickup_point_code": "store-1"},
+        "payment_method": "cash",
     }
 
 
@@ -139,7 +149,8 @@ def test_checkout_creates_order(
     assert response.status_code == 201
     assert response.json() == {
         "id": str(ORDER_ID),
-        "status": "pending_payment",
+        "status": "pending_review",
+        "payment_method": "cash",
         "currency": "EUR",
         "items_total_amount": 259800,
         "delivery_amount": 2500,
@@ -175,6 +186,14 @@ def test_checkout_creates_order(
         reservation_ttl_seconds=settings.order_reservation_ttl_seconds,
         delivery_details=CheckoutDeliveryDetails(pickup_point_code="store-1"),
         delivery_pii_encryption_key=None,
+        payment_method=OrderPaymentMethod.CASH,
+        cash_reservation_ttl_seconds=settings.cash_order_reservation_ttl_seconds,
+    )
+    db_session.enqueue_admin_notifications.assert_awaited_once_with(
+        session=db_session,
+        order=checkout.return_value.order,
+        event_type=NotificationEventType.ORDER_PENDING_REVIEW,
+        admin_telegram_user_ids=settings.admin_telegram_user_ids,
     )
     db_session.commit.assert_awaited_once_with()
     db_session.rollback.assert_not_awaited()
@@ -194,6 +213,7 @@ def test_checkout_returns_existing_order_for_an_idempotent_replay(
 
     assert response.status_code == 200
     assert response.json()["id"] == str(ORDER_ID)
+    db_session.enqueue_admin_notifications.assert_not_awaited()
     db_session.commit.assert_awaited_once_with()
 
 

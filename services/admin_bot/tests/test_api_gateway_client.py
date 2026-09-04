@@ -149,3 +149,142 @@ def test_create_access_code_rejects_invalid_api_response() -> None:
                 await client.create_access_code(admin=build_admin_actor())
 
     asyncio.run(scenario())
+
+
+def test_pending_review_orders_are_read_with_internal_secret() -> None:
+    async def scenario() -> None:
+        received_request: httpx.Request | None = None
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal received_request
+            received_request = request
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "items": [
+                        {
+                            "id": "00000000-0000-0000-0000-000000000040",
+                            "payment_method": "cash",
+                            "status": "pending_review",
+                            "currency": "EUR",
+                            "total_amount": 262300,
+                            "reservation_expires_at": "2030-01-01T12:00:00Z",
+                            "created_at": "2030-01-01T12:00:00Z",
+                            "items": [
+                                {
+                                    "product_variant_id": (
+                                        "00000000-0000-0000-0000-000000000030"
+                                    ),
+                                    "product_title": "Pod device",
+                                    "variant_title": "Mango, 20 mg",
+                                    "sku": "POD-MANGO-20",
+                                    "quantity": 2,
+                                    "unit_price_amount": 129900,
+                                    "line_total_amount": 259800,
+                                    "currency": "EUR",
+                                },
+                            ],
+                            "delivery": {
+                                "method_code": "pickup-store",
+                                "method_kind": "pickup",
+                                "method_title": "Store pickup",
+                                "price_amount": 2500,
+                                "currency": "EUR",
+                                "pickup_point_code": "store-1",
+                            },
+                        },
+                    ],
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            orders = await client.get_pending_review_orders()
+
+        assert len(orders) == 1
+        assert orders[0].id == UUID("00000000-0000-0000-0000-000000000040")
+        assert orders[0].payment_method == "cash"
+        assert orders[0].items[0].quantity == 2
+        assert received_request is not None
+        assert received_request.method == "GET"
+        assert (
+            str(received_request.url)
+            == "http://api.local:8000/internal/admin/orders/pending-review?limit=20"
+        )
+        assert (
+            received_request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_accept_order_sends_admin_actor() -> None:
+    async def scenario() -> None:
+        received_request: httpx.Request | None = None
+        order_id = UUID("00000000-0000-0000-0000-000000000040")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal received_request
+            received_request = request
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "id": str(order_id),
+                    "status": "awaiting_payment",
+                    "payment_method": "cash",
+                    "reservation_expires_at": "2030-01-01T12:00:00Z",
+                    "accepted_by_user_id": ("00000000-0000-0000-0000-000000000001"),
+                    "accepted_at": "2030-01-01T12:00:00Z",
+                    "canceled_by_user_id": None,
+                    "canceled_at": None,
+                    "cancellation_reason": None,
+                    "payment": {
+                        "id": "00000000-0000-0000-0000-000000000080",
+                        "status": "pending",
+                        "provider": "cash",
+                        "amount": 262300,
+                        "currency": "EUR",
+                        "confirmed_by_user_id": None,
+                        "succeeded_at": None,
+                    },
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            order = await client.accept_order(
+                order_id=order_id,
+                admin=build_admin_actor(),
+            )
+
+        assert order.status == "awaiting_payment"
+        assert order.payment_status == "pending"
+        assert received_request is not None
+        assert received_request.method == "POST"
+        assert (
+            str(received_request.url)
+            == f"http://api.local:8000/internal/admin/orders/{order_id}/accept"
+        )
+        assert json.loads(received_request.content) == {
+            "admin": {
+                "telegram_user_id": 123,
+                "telegram_username": "mark_admin",
+                "first_name": "Mark",
+                "last_name": None,
+                "language_code": "ru",
+            },
+        }
+
+    asyncio.run(scenario())

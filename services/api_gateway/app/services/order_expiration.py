@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.order import Order, OrderItem, OrderStatus
+from app.db.models.payment import Payment, PaymentStatus
 from app.db.models.product import ProductVariant
 
 
@@ -26,7 +27,14 @@ async def expire_pending_orders(
     orders_statement = (
         select(Order)
         .where(
-            Order.status == OrderStatus.PENDING_PAYMENT,
+            Order.status.in_(
+                (
+                    OrderStatus.PENDING_PAYMENT,
+                    OrderStatus.AWAITING_CASH_CONFIRMATION,
+                    OrderStatus.PENDING_REVIEW,
+                    OrderStatus.AWAITING_PAYMENT,
+                ),
+            ),
             Order.reservation_expires_at <= now,
         )
         .order_by(Order.reservation_expires_at, Order.id)
@@ -72,6 +80,23 @@ async def expire_pending_orders(
             )
 
         variant.reserved_quantity -= item.quantity
+
+    payments_statement = (
+        select(Payment)
+        .where(
+            Payment.order_id.in_(order_ids),
+            Payment.status.in_(
+                (
+                    PaymentStatus.CREATING,
+                    PaymentStatus.PENDING,
+                ),
+            ),
+        )
+        .with_for_update()
+    )
+    payments = tuple((await session.scalars(payments_statement)).all())
+    for payment in payments:
+        payment.status = PaymentStatus.CANCELED
 
     for order in orders:
         order.status = OrderStatus.EXPIRED

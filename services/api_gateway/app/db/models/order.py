@@ -21,12 +21,22 @@ from app.db.models.user import enum_values
 
 
 class OrderStatus(StrEnum):
+    PENDING_REVIEW = "pending_review"
+    AWAITING_PAYMENT = "awaiting_payment"
+
+    # Kept to read orders created before the review workflow was introduced.
     PENDING_PAYMENT = "pending_payment"
+    AWAITING_CASH_CONFIRMATION = "awaiting_cash_confirmation"
     PAID = "paid"
     CONFIRMED = "confirmed"
     FULFILLED = "fulfilled"
     CANCELED = "canceled"
     EXPIRED = "expired"
+
+
+class OrderPaymentMethod(StrEnum):
+    CASH = "cash"
+    CRYPTO = "crypto"
 
 
 class Order(Base):
@@ -68,9 +78,18 @@ class Order(Base):
             name="order_status",
             values_callable=enum_values,
         ),
-        default=OrderStatus.PENDING_PAYMENT,
-        server_default=OrderStatus.PENDING_PAYMENT.value,
+        default=OrderStatus.PENDING_REVIEW,
+        server_default=OrderStatus.PENDING_REVIEW.value,
         index=True,
+    )
+    payment_method: Mapped[OrderPaymentMethod] = mapped_column(
+        Enum(
+            OrderPaymentMethod,
+            name="order_payment_method",
+            values_callable=enum_values,
+        ),
+        default=OrderPaymentMethod.CRYPTO,
+        server_default=OrderPaymentMethod.CRYPTO.value,
     )
     currency: Mapped[str] = mapped_column(
         String(3),
@@ -84,13 +103,18 @@ class Order(Base):
         DateTime(timezone=True),
         index=True,
     )
-    confirmed_by_user_id: Mapped[UUID | None] = mapped_column(
+    accepted_by_user_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),
         index=True,
     )
-    confirmed_at: Mapped[datetime | None] = mapped_column(
+    accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
+    )
+    canceled_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
     )
     canceled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
