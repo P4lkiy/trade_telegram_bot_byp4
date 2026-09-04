@@ -1,4 +1,10 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.access_codes import router as access_codes_router
 from app.api.admin_products import router as admin_products_router
@@ -16,8 +22,53 @@ from app.api.admin_orders import router as admin_orders_router
 from app.api.catalog import router as catalog_router
 from app.api.carts import router as carts_router
 from app.core.config import settings
+from app.middleware.request_size import RequestBodySizeLimitMiddleware
+from app.security.rate_limit import RedisRateLimiter
 
-app = FastAPI(title=settings.app_name)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.rate_limiter = None
+    redis: Redis | None = None
+
+    if settings.rate_limit_enabled:
+        if settings.redis_url is None:
+            raise RuntimeError("Rate limiting requires REDIS_URL")
+
+        redis = Redis.from_url(
+            settings.redis_url,
+            encoding="utf-8",
+            decode_responses=True,
+        )
+        try:
+            await redis.ping()
+        except RedisError as error:
+            await redis.aclose()
+            raise RuntimeError("Rate limiter Redis connection failed") from error
+
+        app.state.rate_limiter = RedisRateLimiter(redis)
+
+    try:
+        yield
+    finally:
+        if redis is not None:
+            await redis.aclose()
+
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.miniapp_allowed_origins),
+    allow_credentials=False,
+    allow_methods=["DELETE", "GET", "OPTIONS", "PATCH", "POST", "PUT"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+    max_age=600,
+)
+app.add_middleware(
+    RequestBodySizeLimitMiddleware,
+    max_body_bytes=settings.max_request_body_bytes,
+)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
 app.include_router(webhooks_router)
 app.include_router(auth_router)
 app.include_router(delivery_methods_router)

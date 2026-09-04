@@ -1,7 +1,7 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.security.delivery_pii import (
@@ -19,7 +19,7 @@ CRYPTO_PAY_API_BASE_URLS = frozenset(
 
 
 class Settings(BaseSettings):
-    app_env: str = "dev"
+    app_env: Literal["dev", "test", "prod"] = "dev"
     app_name: str = "markjanebot-api"
     public_api_base_url: str = "https://api.example.com"
 
@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     admin_webhook_path_secret: str
 
     miniapp_allowed_origin: str = "http://localhost:5173"
+    miniapp_allowed_additional_origins: Annotated[tuple[str, ...], NoDecode] = ()
+    allowed_hosts: Annotated[tuple[str, ...], NoDecode] = (
+        "localhost",
+        "127.0.0.1",
+        "testserver",
+    )
+    max_request_body_bytes: int = Field(default=262_144, ge=1_024, le=10_485_760)
     miniapp_session_secret: str
     miniapp_session_ttl_seconds: int = 900
 
@@ -58,9 +65,102 @@ class Settings(BaseSettings):
     crypto_pay_webhook_path_secret: SecretStr | None = None
     delivery_pii_encryption_key: SecretStr | None = None
 
+    redis_url: str | None = None
+    rate_limit_enabled: bool = False
+    rate_limit_auth_requests: int = Field(default=10, gt=0)
+    rate_limit_auth_window_seconds: int = Field(default=60, gt=0)
+    rate_limit_access_code_redeem_requests: int = Field(default=5, gt=0)
+    rate_limit_access_code_redeem_window_seconds: int = Field(default=60, gt=0)
+    rate_limit_checkout_requests: int = Field(default=10, gt=0)
+    rate_limit_checkout_window_seconds: int = Field(default=60, gt=0)
+    rate_limit_payment_requests: int = Field(default=10, gt=0)
+    rate_limit_payment_window_seconds: int = Field(default=60, gt=0)
+
     access_code_hmac_secret: str
 
     database_url: str
+
+    @property
+    def miniapp_allowed_origins(self) -> tuple[str, ...]:
+        return tuple(
+            dict.fromkeys(
+                (
+                    self.miniapp_allowed_origin,
+                    *self.miniapp_allowed_additional_origins,
+                )
+            )
+        )
+
+    @field_validator(
+        "miniapp_allowed_additional_origins", "allowed_hosts", mode="before"
+    )
+    @classmethod
+    def parse_csv_values(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> tuple[str, ...]:
+        if isinstance(value, str):
+            values = value.split(",")
+        elif isinstance(value, (list, tuple)):
+            values = value
+        else:
+            raise ValueError("Value must be a list or CSV string")
+
+        normalized_values = tuple(
+            item.strip() for item in values if isinstance(item, str) and item.strip()
+        )
+        if not normalized_values and info.field_name == "allowed_hosts":
+            raise ValueError("At least one value is required")
+
+        return tuple(dict.fromkeys(normalized_values))
+
+    @field_validator("miniapp_allowed_origin", "miniapp_allowed_additional_origins")
+    @classmethod
+    def validate_miniapp_origins(
+        cls,
+        value: str | tuple[str, ...],
+    ) -> str | tuple[str, ...]:
+        origins = (value,) if isinstance(value, str) else value
+        normalized_origins: list[str] = []
+
+        for origin in origins:
+            parsed_origin = urlsplit(origin)
+            if (
+                parsed_origin.scheme not in {"http", "https"}
+                or not parsed_origin.netloc
+                or parsed_origin.path not in {"", "/"}
+                or parsed_origin.query
+                or parsed_origin.fragment
+                or parsed_origin.username is not None
+                or parsed_origin.password is not None
+            ):
+                raise ValueError("Mini App origin must be a valid HTTP(S) origin")
+
+            normalized_origins.append(
+                f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+            )
+
+        if isinstance(value, str):
+            return normalized_origins[0]
+
+        return tuple(normalized_origins)
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def validate_allowed_hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for host in value:
+            if (
+                host == "*"
+                or ":" in host
+                or "/" in host
+                or " " in host
+                or host.startswith(".")
+                or "*" in host
+            ):
+                raise ValueError("Allowed hosts must be hostnames without wildcards")
+
+        return value
 
     @field_validator("admin_bot_internal_api_secret")
     @classmethod
@@ -173,7 +273,35 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def validate_crypto_pay_configuration(self) -> "Settings":
+    def validate_configuration(self) -> "Settings":
+        if self.app_env == "prod":
+            if any(
+                not origin.startswith("https://")
+                for origin in self.miniapp_allowed_origins
+            ):
+                raise ValueError("Production Mini App origins must use HTTPS")
+
+            public_api_url = urlsplit(self.public_api_base_url)
+            if (
+                public_api_url.scheme != "https"
+                or public_api_url.hostname is None
+                or public_api_url.path not in {"", "/"}
+                or public_api_url.query
+                or public_api_url.fragment
+            ):
+                raise ValueError("Production public API URL must be an HTTPS origin")
+
+            if public_api_url.hostname not in self.allowed_hosts:
+                raise ValueError(
+                    "ALLOWED_HOSTS must include the host from PUBLIC_API_BASE_URL"
+                )
+
+            if not self.rate_limit_enabled:
+                raise ValueError("Rate limiting must be enabled in production")
+
+        if self.rate_limit_enabled and self.redis_url is None:
+            raise ValueError("REDIS_URL is required when rate limiting is enabled")
+
         if self.payment_provider != "crypto_pay":
             return self
 

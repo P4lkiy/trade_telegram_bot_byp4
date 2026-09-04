@@ -9,6 +9,7 @@ from app.api.dependencies import get_current_miniapp_session
 from app.core.config import settings
 from app.db.models.user import AccessStatus, AgeStatus
 from app.db.session import get_db_session
+from app.security.rate_limit import build_rate_limit_dependency
 from app.security.session import MiniAppSession
 from app.services.access_codes import (
     AccessCodeRedemptionError,
@@ -16,6 +17,11 @@ from app.services.access_codes import (
 )
 
 router = APIRouter(prefix="/access-codes", tags=["access-codes"])
+redeem_access_code_rate_limit = build_rate_limit_dependency(
+    bucket="access-code-redeem",
+    limit=settings.rate_limit_access_code_redeem_requests,
+    window_seconds=settings.rate_limit_access_code_redeem_window_seconds,
+)
 
 
 class RedeemAccessCodeRequest(BaseModel):
@@ -31,6 +37,7 @@ class RedeemAccessCodeResponse(BaseModel):
     "/redeem",
     response_model=RedeemAccessCodeResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(redeem_access_code_rate_limit)],
 )
 async def redeem_current_user_access_code(
     payload: RedeemAccessCodeRequest,

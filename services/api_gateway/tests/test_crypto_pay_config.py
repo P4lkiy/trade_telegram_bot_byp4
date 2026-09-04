@@ -55,3 +55,59 @@ def test_settings_rejects_untrusted_crypto_pay_api_url(tmp_path) -> None:
 
     with pytest.raises(ValidationError, match="Crypto Pay API URL is not supported"):
         Settings(_env_file=env_file)
+
+
+def test_settings_requires_rate_limiting_in_production(tmp_path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "APP_ENV=prod\n"
+        "PUBLIC_API_BASE_URL=https://api.example.com\n"
+        "ALLOWED_HOSTS=api.example.com\n"
+        "MINIAPP_ALLOWED_ORIGIN=https://miniapp.example.com\n"
+        "CUSTOMER_BOT_TOKEN=test-customer-token\n"
+        "ADMIN_BOT_TOKEN=test-admin-token\n"
+        "ADMIN_TELEGRAM_USER_IDS=[123456789]\n"
+        "ADMIN_BOT_INTERNAL_API_SECRET=admin-internal-secret-123456789012\n"
+        "CUSTOMER_WEBHOOK_SECRET=customer-webhook-secret\n"
+        "ADMIN_WEBHOOK_SECRET=admin-webhook-secret\n"
+        "CUSTOMER_WEBHOOK_PATH_SECRET=customer-webhook-path-secret\n"
+        "ADMIN_WEBHOOK_PATH_SECRET=admin-webhook-path-secret\n"
+        "MINIAPP_SESSION_SECRET=miniapp-session-secret\n"
+        "MOCK_PAYMENT_WEBHOOK_SECRET=mock-payment-webhook-secret-123456\n"
+        "ACCESS_CODE_HMAC_SECRET=access-code-hmac-secret\n"
+        "DATABASE_URL=postgresql+asyncpg://user:password@127.0.0.1:5432/test\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError, match="Rate limiting must be enabled"):
+        Settings(_env_file=env_file)
+
+
+def test_settings_accepts_redis_rate_limiting_in_production(tmp_path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "APP_ENV=prod\n"
+        "PUBLIC_API_BASE_URL=https://api.example.com\n"
+        "ALLOWED_HOSTS=api.example.com\n"
+        "MINIAPP_ALLOWED_ORIGIN=https://miniapp.example.com\n"
+        "RATE_LIMIT_ENABLED=true\n"
+        "REDIS_URL=redis://127.0.0.1:6380/0\n"
+        "CUSTOMER_BOT_TOKEN=test-customer-token\n"
+        "ADMIN_BOT_TOKEN=test-admin-token\n"
+        "ADMIN_TELEGRAM_USER_IDS=[123456789]\n"
+        "ADMIN_BOT_INTERNAL_API_SECRET=admin-internal-secret-123456789012\n"
+        "CUSTOMER_WEBHOOK_SECRET=customer-webhook-secret\n"
+        "ADMIN_WEBHOOK_SECRET=admin-webhook-secret\n"
+        "CUSTOMER_WEBHOOK_PATH_SECRET=customer-webhook-path-secret\n"
+        "ADMIN_WEBHOOK_PATH_SECRET=admin-webhook-path-secret\n"
+        "MINIAPP_SESSION_SECRET=miniapp-session-secret\n"
+        "MOCK_PAYMENT_WEBHOOK_SECRET=mock-payment-webhook-secret-123456\n"
+        "ACCESS_CODE_HMAC_SECRET=access-code-hmac-secret\n"
+        "DATABASE_URL=postgresql+asyncpg://user:password@127.0.0.1:5432/test\n",
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.miniapp_allowed_origins == ("https://miniapp.example.com",)
+    assert settings.allowed_hosts == ("api.example.com",)

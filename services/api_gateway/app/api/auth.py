@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.session import get_db_session
+from app.security.rate_limit import build_rate_limit_dependency
 from app.security.session import create_miniapp_session_token
 from app.security.telegram_init_data import (
     TelegramInitDataError,
@@ -15,6 +16,11 @@ from app.security.telegram_init_data import (
 from app.services.users import upsert_telegram_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+authenticate_miniapp_rate_limit = build_rate_limit_dependency(
+    bucket="miniapp-auth",
+    limit=settings.rate_limit_auth_requests,
+    window_seconds=settings.rate_limit_auth_window_seconds,
+)
 
 
 class TelegramMiniAppAuthRequest(BaseModel):
@@ -33,6 +39,7 @@ class TelegramMiniAppAuthResponse(BaseModel):
     "/telegram-miniapp",
     response_model=TelegramMiniAppAuthResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(authenticate_miniapp_rate_limit)],
 )
 async def authenticate_telegram_miniapp(
     payload: TelegramMiniAppAuthRequest,

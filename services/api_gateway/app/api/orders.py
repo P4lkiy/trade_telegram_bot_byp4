@@ -24,6 +24,7 @@ from app.payment_providers.base import (
     PaymentProviderError,
     ProviderPaymentCreateRequest,
 )
+from app.security.rate_limit import build_rate_limit_dependency
 from app.services.orders import (
     CheckoutCartEmptyError,
     CheckoutCurrencyMismatchError,
@@ -63,6 +64,16 @@ class CheckoutRequest(BaseModel):
 
 
 router = APIRouter(prefix="/orders", tags=["orders"])
+checkout_rate_limit = build_rate_limit_dependency(
+    bucket="checkout",
+    limit=settings.rate_limit_checkout_requests,
+    window_seconds=settings.rate_limit_checkout_window_seconds,
+)
+create_payment_rate_limit = build_rate_limit_dependency(
+    bucket="payment-create",
+    limit=settings.rate_limit_payment_requests,
+    window_seconds=settings.rate_limit_payment_window_seconds,
+)
 
 
 class CheckoutItemResponse(BaseModel):
@@ -157,7 +168,12 @@ def build_payment_response(payment: Payment) -> PaymentResponse:
     )
 
 
-@router.post("/checkout", response_model=CheckoutResponse, status_code=201)
+@router.post(
+    "/checkout",
+    response_model=CheckoutResponse,
+    status_code=201,
+    dependencies=[Depends(checkout_rate_limit)],
+)
 async def checkout_current_cart(
     payload: CheckoutRequest,
     response: Response,
@@ -250,6 +266,7 @@ async def checkout_current_cart(
     "/{order_id}/payment",
     response_model=PaymentResponse,
     status_code=201,
+    dependencies=[Depends(create_payment_rate_limit)],
 )
 async def create_order_payment(
     order_id: UUID,
