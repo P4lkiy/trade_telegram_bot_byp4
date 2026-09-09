@@ -21,6 +21,7 @@ from app.api.admin_users import router as admin_users_router
 from app.api.admin_orders import router as admin_orders_router
 from app.api.catalog import router as catalog_router
 from app.api.carts import router as carts_router
+from app.api.customer_users import router as customer_users_router
 from app.core.config import settings
 from app.middleware.request_size import RequestBodySizeLimitMiddleware
 from app.security.rate_limit import RedisRateLimiter
@@ -74,6 +75,7 @@ app.include_router(auth_router)
 app.include_router(delivery_methods_router)
 app.include_router(me_router)
 app.include_router(access_codes_router)
+app.include_router(customer_users_router)
 app.include_router(admin_products_router)
 app.include_router(admin_delivery_methods_router)
 app.include_router(admin_access_codes_router)

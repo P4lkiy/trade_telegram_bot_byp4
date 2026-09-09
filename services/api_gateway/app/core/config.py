@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     admin_bot_token: str
     admin_telegram_user_ids: frozenset[int]
     admin_bot_internal_api_secret: SecretStr
+    customer_bot_internal_api_secret: SecretStr | None = None
 
     customer_webhook_secret: str
     admin_webhook_secret: str
@@ -44,6 +45,7 @@ class Settings(BaseSettings):
     max_request_body_bytes: int = Field(default=262_144, ge=1_024, le=10_485_760)
     miniapp_session_secret: str
     miniapp_session_ttl_seconds: int = 900
+    age_verification_enabled: bool = True
 
     order_reservation_ttl_seconds: int = Field(
         default=900,
@@ -175,6 +177,19 @@ class Settings(BaseSettings):
 
         return value
 
+    @field_validator("customer_bot_internal_api_secret")
+    @classmethod
+    def validate_customer_bot_internal_api_secret(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError(
+                "Customer Bot internal API secret must be at least 32 characters"
+            )
+
+        return value
+
     @field_validator("admin_telegram_user_ids")
     @classmethod
     def validate_admin_telegram_user_ids(
@@ -301,6 +316,11 @@ class Settings(BaseSettings):
 
         if self.rate_limit_enabled and self.redis_url is None:
             raise ValueError("REDIS_URL is required when rate limiting is enabled")
+
+        if self.app_env == "prod" and self.customer_bot_internal_api_secret is None:
+            raise ValueError(
+                "Customer Bot internal API secret is required in production"
+            )
 
         if self.payment_provider != "crypto_pay":
             return self

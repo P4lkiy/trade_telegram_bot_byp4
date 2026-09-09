@@ -16,7 +16,10 @@ from app.services.order_notifications import (
     enqueue_admin_order_notifications,
     enqueue_customer_order_notification,
 )
-from app.services.users import upsert_telegram_user
+from app.services.users import (
+    set_user_order_notifications_enabled,
+    upsert_telegram_user,
+)
 
 
 def test_order_notifications_enqueue_minimal_idempotent_messages() -> None:
@@ -91,6 +94,57 @@ def test_order_notifications_enqueue_minimal_idempotent_messages() -> None:
                         and notification.event_type is NotificationEventType.ORDER_PAID
                         for notification in notifications
                     )
+                finally:
+                    await session.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_customer_order_notification_respects_user_preference() -> None:
+    async def scenario() -> None:
+        suffix = token_hex(6)
+        customer_telegram_user_id = 19_000_000_000 + int(suffix, 16)
+        order_id = uuid4()
+
+        try:
+            async with async_session_factory() as session:
+                try:
+                    customer = await upsert_telegram_user(
+                        session=session,
+                        telegram_user_id=customer_telegram_user_id,
+                        telegram_username=f"silent_customer_{suffix}",
+                        first_name="Customer",
+                        last_name=None,
+                        language_code="ru",
+                    )
+                    await set_user_order_notifications_enabled(
+                        session=session,
+                        telegram_user_id=customer_telegram_user_id,
+                        enabled=False,
+                    )
+
+                    notification_id = await enqueue_customer_order_notification(
+                        session=session,
+                        order=SimpleNamespace(id=order_id, user_id=customer.id),
+                        event_type=NotificationEventType.ORDER_PAID,
+                    )
+
+                    assert notification_id is None
+                    matching_notifications = tuple(
+                        (
+                            await session.scalars(
+                                select(NotificationOutbox).where(
+                                    NotificationOutbox.recipient_telegram_user_id
+                                    == customer_telegram_user_id,
+                                    NotificationOutbox.idempotency_key
+                                    == f"order:{order_id}:order_paid",
+                                )
+                            )
+                        ).all(),
+                    )
+                    assert matching_notifications == ()
                 finally:
                     await session.rollback()
         finally:

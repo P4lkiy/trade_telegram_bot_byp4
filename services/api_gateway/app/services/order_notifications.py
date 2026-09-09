@@ -26,11 +26,17 @@ async def enqueue_customer_order_notification(
     session: AsyncSession,
     order: OrderNotificationSource,
     event_type: NotificationEventType,
-) -> UUID:
-    customer_telegram_user_id = await get_order_customer_telegram_user_id(
+) -> UUID | None:
+    (
+        customer_telegram_user_id,
+        notifications_enabled,
+    ) = await get_order_customer_notification_recipient(
         session=session,
         order_user_id=order.user_id,
     )
+    if not notifications_enabled:
+        return None
+
     return await enqueue_notification(
         session=session,
         request=build_order_notification_request(
@@ -40,6 +46,34 @@ async def enqueue_customer_order_notification(
             recipient_telegram_user_id=customer_telegram_user_id,
         ),
     )
+
+
+async def get_order_customer_notification_recipient(
+    session: AsyncSession,
+    order_user_id: UUID,
+) -> tuple[int, bool]:
+    statement = select(
+        User.telegram_user_id,
+        User.order_notifications_enabled,
+    ).where(User.id == order_user_id)
+    recipient = (await session.execute(statement)).one_or_none()
+    if recipient is None:
+        raise OrderNotificationRecipientNotFoundError(
+            "Order customer is missing",
+        )
+
+    return recipient.telegram_user_id, recipient.order_notifications_enabled
+
+
+async def get_order_customer_telegram_user_id(
+    session: AsyncSession,
+    order_user_id: UUID,
+) -> int:
+    telegram_user_id, _ = await get_order_customer_notification_recipient(
+        session=session,
+        order_user_id=order_user_id,
+    )
+    return telegram_user_id
 
 
 async def enqueue_admin_order_notifications(
@@ -66,20 +100,6 @@ async def enqueue_admin_order_notifications(
         )
 
     return tuple(notification_ids)
-
-
-async def get_order_customer_telegram_user_id(
-    session: AsyncSession,
-    order_user_id: UUID,
-) -> int:
-    statement = select(User.telegram_user_id).where(User.id == order_user_id)
-    telegram_user_id = (await session.scalars(statement)).one_or_none()
-    if telegram_user_id is None:
-        raise OrderNotificationRecipientNotFoundError(
-            "Order customer is missing",
-        )
-
-    return telegram_user_id
 
 
 def build_order_notification_request(

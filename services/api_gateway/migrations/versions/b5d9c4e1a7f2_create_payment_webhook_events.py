@@ -124,7 +124,9 @@ def downgrade() -> None:
         "payment_webhook_event_manual_review_index",
         table_name="payment_webhook_events",
     )
-    op.drop_index("ix_payment_webhook_events_status", table_name="payment_webhook_events")
+    op.drop_index(
+        "ix_payment_webhook_events_status", table_name="payment_webhook_events"
+    )
     op.drop_index(
         "ix_payment_webhook_events_payment_id",
         table_name="payment_webhook_events",

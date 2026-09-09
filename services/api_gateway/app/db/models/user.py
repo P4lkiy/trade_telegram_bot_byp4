@@ -12,6 +12,7 @@ from sqlalchemy import (
     Uuid,
     false,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,6 +29,13 @@ class AgeStatus(StrEnum):
     PENDING = "pending"
     VERIFIED = "verified"
     REJECTED = "rejected"
+
+
+class PreferredLanguage(StrEnum):
+    RU = "ru"
+    UK = "uk"
+    EN = "en"
+    DE = "de"
 
 
 def enum_values(enum_type: type[StrEnum]) -> list[str]:
@@ -53,6 +61,20 @@ class User(Base):
     phone: Mapped[str | None] = mapped_column(String(32))
     email: Mapped[str | None] = mapped_column(String(320))
     language_code: Mapped[str | None] = mapped_column(String(16))
+    preferred_language: Mapped[PreferredLanguage] = mapped_column(
+        Enum(
+            PreferredLanguage,
+            name="preferred_language",
+            values_callable=enum_values,
+        ),
+        default=PreferredLanguage.RU,
+        server_default=PreferredLanguage.RU.value,
+    )
+    order_notifications_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+    )
     is_admin: Mapped[bool] = mapped_column(
         Boolean,
         default=False,

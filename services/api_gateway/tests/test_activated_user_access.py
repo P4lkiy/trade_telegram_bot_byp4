@@ -34,6 +34,11 @@ class FakeDbSession:
         self.rollback = AsyncMock()
 
 
+@pytest.fixture(autouse=True)
+def enable_age_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "age_verification_enabled", True)
+
+
 @pytest.fixture
 def fake_user_lookup(
     monkeypatch: pytest.MonkeyPatch,
@@ -86,6 +91,28 @@ def test_activated_user_is_allowed(
         session=db_session,
         telegram_user_id=123,
     )
+    db_session.rollback.assert_not_awaited()
+
+
+def test_activated_user_is_allowed_when_age_verification_is_disabled(
+    fake_user_lookup: tuple[FakeDbSession, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session, get_user = fake_user_lookup
+    monkeypatch.setattr(settings, "age_verification_enabled", False)
+    get_user.return_value = SimpleNamespace(
+        telegram_user_id=123,
+        access_status=AccessStatus.CODE_ACTIVATED,
+        age_status=AgeStatus.PENDING,
+    )
+
+    response = client.get(
+        "/protected",
+        headers={"Authorization": f"Bearer {build_session_token()}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"telegram_user_id": 123}
     db_session.rollback.assert_not_awaited()
 
 

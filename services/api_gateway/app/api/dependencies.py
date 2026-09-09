@@ -26,6 +26,11 @@ admin_bot_internal_secret_scheme = APIKeyHeader(
     scheme_name="AdminBotInternalSecret",
     auto_error=False,
 )
+customer_bot_internal_secret_scheme = APIKeyHeader(
+    name="X-Customer-Bot-Internal-Secret",
+    scheme_name="CustomerBotInternalSecret",
+    auto_error=False,
+)
 
 
 def get_current_miniapp_session(
@@ -77,9 +82,8 @@ async def get_current_activated_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if (
-        user.access_status is not AccessStatus.CODE_ACTIVATED
-        or user.age_status is not AgeStatus.VERIFIED
+    if user.access_status is not AccessStatus.CODE_ACTIVATED or (
+        settings.age_verification_enabled and user.age_status is not AgeStatus.VERIFIED
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -94,6 +98,27 @@ def require_admin_bot_internal_auth(
 ) -> None:
     expected_secret = settings.admin_bot_internal_api_secret.get_secret_value()
 
+    if provided_secret is None or not hmac.compare_digest(
+        provided_secret,
+        expected_secret,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+        )
+
+
+def require_customer_bot_internal_auth(
+    provided_secret: str | None = Depends(customer_bot_internal_secret_scheme),
+) -> None:
+    configured_secret = settings.customer_bot_internal_api_secret
+    if configured_secret is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Customer Bot internal authentication is not configured",
+        )
+
+    expected_secret = configured_secret.get_secret_value()
     if provided_secret is None or not hmac.compare_digest(
         provided_secret,
         expected_secret,
