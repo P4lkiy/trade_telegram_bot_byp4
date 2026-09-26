@@ -25,6 +25,7 @@ def test_build_customer_set_webhook_payload() -> None:
     )
     assert payload["secret_token"] == settings.customer_webhook_secret
     assert payload["allowed_updates"] == ["message", "callback_query"]
+    assert payload["max_connections"] == settings.telegram_webhook_max_connections
     assert payload["drop_pending_updates"] is False
 
 
@@ -37,4 +38,5 @@ def test_build_admin_set_webhook_payload() -> None:
     )
     assert payload["secret_token"] == settings.admin_webhook_secret
     assert payload["allowed_updates"] == ["message", "callback_query"]
+    assert payload["max_connections"] == settings.telegram_webhook_max_connections
     assert payload["drop_pending_updates"] is False

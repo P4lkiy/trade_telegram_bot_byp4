@@ -31,7 +31,34 @@ def render_notification_text(notification: OutboxNotification) -> str:
             raise NotificationTemplateError("Unsupported notification event")
 
 
+def build_notification_reply_markup(
+    notification: OutboxNotification,
+) -> dict[str, object] | None:
+    if (
+        notification.event_type == "order_pending_review"
+        and notification.recipient_bot == "admin"
+    ):
+        order_id = parse_order_id(notification.payload)
+        return {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": "📦 Открыть заказ",
+                        "callback_data": f"admin:order:{order_id}",
+                    }
+                ]
+            ]
+        }
+
+    return None
+
+
 def build_order_reference(payload: dict[str, object]) -> str:
+    order_id = parse_order_id(payload)
+    return f"#{order_id.hex[:8].upper()}"
+
+
+def parse_order_id(payload: dict[str, object]) -> UUID:
     raw_order_id = payload.get("order_id")
     if not isinstance(raw_order_id, str):
         raise NotificationTemplateError("Notification order_id is missing")
@@ -41,4 +68,4 @@ def build_order_reference(payload: dict[str, object]) -> str:
     except ValueError as error:
         raise NotificationTemplateError("Notification order_id is invalid") from error
 
-    return f"#{order_id.hex[:8].upper()}"
+    return order_id

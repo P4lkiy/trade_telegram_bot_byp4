@@ -265,6 +265,7 @@ export class DemoApi implements StoreApi {
       delivery_amount: deliveryMethod.price_amount,
       total_amount: itemsTotal + deliveryMethod.price_amount,
       reservation_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      created_at: createdAt,
     }
   }
 

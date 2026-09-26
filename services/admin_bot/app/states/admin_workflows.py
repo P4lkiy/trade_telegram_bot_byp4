@@ -1,0 +1,31 @@
+from aiogram.fsm.state import State, StatesGroup
+
+
+class SearchProduct(StatesGroup):
+    query = State()
+
+
+class EditProduct(StatesGroup):
+    title = State()
+    description = State()
+
+
+class EditProductVariant(StatesGroup):
+    title = State()
+    sku = State()
+    price = State()
+    cost = State()
+    stock = State()
+    stock_reason = State()
+    photo = State()
+    replace_photo = State()
+    image_position = State()
+
+
+class CreateDeliveryMethod(StatesGroup):
+    code = State()
+    kind = State()
+    title = State()
+    description = State()
+    price = State()
+    confirmation = State()

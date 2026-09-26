@@ -23,3 +23,12 @@ def test_settings_accepts_https_miniapp_url() -> None:
 def test_settings_rejects_http_miniapp_url() -> None:
     with pytest.raises(ValidationError, match="valid HTTPS URL"):
         Settings(_env_file=None, **settings_values("http://127.0.0.1:5173"))
+
+
+def test_settings_requires_redis_for_production_webhook_mode() -> None:
+    with pytest.raises(ValidationError, match="REDIS_URL"):
+        Settings(
+            _env_file=None,
+            app_env="prod",
+            **settings_values("https://miniapp.example.com"),
+        )

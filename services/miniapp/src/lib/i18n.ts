@@ -110,6 +110,7 @@ type Messages = {
   ordersEmpty: string
   ordersEmptyDescription: string
   order: string
+  orderCreatedAt: string
   trackingNumber: string
   goToPayment: string
   imageUnavailable: string
@@ -229,6 +230,7 @@ const messages: Record<AppLanguage, Messages> = {
     ordersEmpty: 'Заказов пока нет',
     ordersEmptyDescription: 'Оформленные заказы и их статусы появятся здесь.',
     order: 'Заказ {id}',
+    orderCreatedAt: 'Оформлен: {date}',
     trackingNumber: 'Трек-номер: {number}',
     goToPayment: 'Перейти к оплате',
     imageUnavailable: 'изображение недоступно',
@@ -346,6 +348,7 @@ const messages: Record<AppLanguage, Messages> = {
     ordersEmpty: 'Замовлень ще немає',
     ordersEmptyDescription: 'Оформлені замовлення та їхні статуси з’являться тут.',
     order: 'Замовлення {id}',
+    orderCreatedAt: 'Оформлено: {date}',
     trackingNumber: 'Трек-номер: {number}',
     goToPayment: 'Перейти до оплати',
     imageUnavailable: 'зображення недоступне',
@@ -463,6 +466,7 @@ const messages: Record<AppLanguage, Messages> = {
     ordersEmpty: 'No orders yet',
     ordersEmptyDescription: 'Placed orders and their statuses will appear here.',
     order: 'Order {id}',
+    orderCreatedAt: 'Placed: {date}',
     trackingNumber: 'Tracking number: {number}',
     goToPayment: 'Go to payment',
     imageUnavailable: 'image unavailable',
@@ -580,6 +584,7 @@ const messages: Record<AppLanguage, Messages> = {
     ordersEmpty: 'Noch keine Bestellungen',
     ordersEmptyDescription: 'Aufgegebene Bestellungen und ihre Status erscheinen hier.',
     order: 'Bestellung {id}',
+    orderCreatedAt: 'Erstellt: {date}',
     trackingNumber: 'Sendungsnummer: {number}',
     goToPayment: 'Zur Zahlung',
     imageUnavailable: 'Bild nicht verfügbar',

@@ -75,7 +75,7 @@ def build_admin_product() -> AdminProduct:
 @pytest.fixture
 def fake_admin_product_queries(
     monkeypatch: pytest.MonkeyPatch,
-) -> tuple[FakeDbSession, AsyncMock, AsyncMock]:
+) -> tuple[FakeDbSession, AsyncMock, AsyncMock, AsyncMock]:
     db_session = FakeDbSession()
     list_products = AsyncMock(
         return_value=(build_admin_product(),),
@@ -83,6 +83,7 @@ def fake_admin_product_queries(
     get_product = AsyncMock(
         return_value=build_admin_product(),
     )
+    get_variant = AsyncMock(return_value=build_admin_product().variants[0])
 
     async def override_get_db_session():
         yield db_session
@@ -102,10 +103,15 @@ def fake_admin_product_queries(
         "get_admin_product_by_id",
         get_product,
     )
+    monkeypatch.setattr(
+        admin_products_api,
+        "get_admin_product_variant_by_id",
+        get_variant,
+    )
     app.dependency_overrides[get_db_session] = override_get_db_session
 
     try:
-        yield db_session, list_products, get_product
+        yield db_session, list_products, get_product, get_variant
     finally:
         app.dependency_overrides.pop(get_db_session, None)
 
@@ -122,9 +128,10 @@ def test_admin_product_list_returns_internal_data(
         FakeDbSession,
         AsyncMock,
         AsyncMock,
+        AsyncMock,
     ],
 ) -> None:
-    db_session, list_products, _ = fake_admin_product_queries
+    db_session, list_products, _, _ = fake_admin_product_queries
 
     response = client.get(
         "/internal/admin/products",
@@ -182,6 +189,32 @@ def test_admin_product_list_returns_internal_data(
         session=db_session,
         limit=10,
         offset=5,
+        recent_first=False,
+    )
+
+
+def test_admin_product_list_passes_recent_first_to_service(
+    fake_admin_product_queries: tuple[
+        FakeDbSession,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+    ],
+) -> None:
+    db_session, list_products, _, _ = fake_admin_product_queries
+
+    response = client.get(
+        "/internal/admin/products",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        params={"limit": 10, "recent_first": "true"},
+    )
+
+    assert response.status_code == 200
+    list_products.assert_awaited_once_with(
+        session=db_session,
+        limit=10,
+        offset=0,
+        recent_first=True,
     )
 
 
@@ -190,9 +223,10 @@ def test_get_admin_product_by_id(
         FakeDbSession,
         AsyncMock,
         AsyncMock,
+        AsyncMock,
     ],
 ) -> None:
-    db_session, _, get_product = fake_admin_product_queries
+    db_session, _, get_product, _ = fake_admin_product_queries
 
     response = client.get(
         f"/internal/admin/products/{PRODUCT_ID}",
@@ -213,9 +247,10 @@ def test_get_missing_admin_product_returns_404(
         FakeDbSession,
         AsyncMock,
         AsyncMock,
+        AsyncMock,
     ],
 ) -> None:
-    _, _, get_product = fake_admin_product_queries
+    _, _, get_product, _ = fake_admin_product_queries
     get_product.return_value = None
 
     response = client.get(
@@ -227,14 +262,57 @@ def test_get_missing_admin_product_returns_404(
     assert response.json() == {"detail": "Product not found"}
 
 
+def test_get_admin_product_variant_by_id(
+    fake_admin_product_queries: tuple[
+        FakeDbSession,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+    ],
+) -> None:
+    db_session, _, _, get_variant = fake_admin_product_queries
+
+    response = client.get(
+        f"/internal/admin/products/variants/{VARIANT_ID}",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": str(VARIANT_ID),
+        "product_id": str(PRODUCT_ID),
+        "sku": "POD-001",
+        "title": "Mango, 20 mg",
+        "price_amount": 129900,
+        "cost_amount": 80000,
+        "currency": "EUR",
+        "stock_quantity": 5,
+        "reserved_quantity": 2,
+        "available_quantity": 3,
+        "is_active": True,
+        "images": [
+            {
+                "id": str(VARIANT_IMAGE_ID),
+                "image_url": "https://cdn.example.com/variants/mango.jpg",
+                "sort_order": 0,
+            }
+        ],
+    }
+    get_variant.assert_awaited_once_with(
+        session=db_session,
+        product_variant_id=VARIANT_ID,
+    )
+
+
 def test_admin_product_list_database_failure_returns_503(
     fake_admin_product_queries: tuple[
         FakeDbSession,
         AsyncMock,
         AsyncMock,
+        AsyncMock,
     ],
 ) -> None:
-    db_session, list_products, _ = fake_admin_product_queries
+    db_session, list_products, _, _ = fake_admin_product_queries
     list_products.side_effect = SQLAlchemyError("Database unavailable")
 
     response = client.get(
@@ -254,9 +332,10 @@ def test_admin_product_list_rejects_invalid_pagination(
         FakeDbSession,
         AsyncMock,
         AsyncMock,
+        AsyncMock,
     ],
 ) -> None:
-    _, list_products, _ = fake_admin_product_queries
+    _, list_products, _, _ = fake_admin_product_queries
 
     response = client.get(
         "/internal/admin/products",

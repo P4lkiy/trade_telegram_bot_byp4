@@ -17,6 +17,7 @@ from app.services.products import (
     NewProductImage,
     NewProductVariant,
     create_product_with_variant,
+    get_admin_product_variant_by_id,
     get_admin_product_by_id,
     list_admin_products,
     ProductUpdate,
@@ -24,9 +25,15 @@ from app.services.products import (
     archive_product,
     create_product_variant,
     ProductVariantStockQuantityError,
+    ProductVariantImageMinimumCountError,
     ProductVariantUpdate,
+    add_product_variant_image,
     update_product_variant,
     archive_product_variant,
+    delete_product_variant_image,
+    move_product_variant_image,
+    replace_product_variant_image,
+    create_product as create_standalone_product,
 )
 from app.services.users import upsert_telegram_user
 
@@ -74,7 +81,7 @@ class CreateProductRequest(BaseModel):
     sort_order: int = Field(default=0, ge=0)
     is_active: bool = True
     images: list[CreateProductImageRequest] = Field(min_length=1)
-    variant: ProductVariantDataRequest
+    variant: ProductVariantDataRequest | None = None
 
 
 class CreateProductVariantRequest(ProductVariantDataRequest):
@@ -155,6 +162,19 @@ class UpdateProductVariantRequest(BaseModel):
         return self
 
 
+class AddProductVariantImageRequest(BaseModel):
+    image_url: HttpUrl = Field(max_length=2048)
+    sort_order: int = Field(ge=0)
+
+
+class ReplaceProductVariantImageRequest(BaseModel):
+    image_url: HttpUrl = Field(max_length=2048)
+
+
+class MoveProductVariantImageRequest(BaseModel):
+    position: int = Field(ge=0)
+
+
 class ProductResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -190,7 +210,7 @@ class ProductImageResponse(BaseModel):
 
 class CreateProductResponse(BaseModel):
     product: ProductResponse
-    variant: ProductVariantResponse
+    variant: ProductVariantResponse | None
     product_images: list[ProductImageResponse]
     variant_images: list[ProductImageResponse]
 
@@ -230,6 +250,167 @@ class AdminProductsResponse(BaseModel):
     items: list[AdminProductResponse]
     limit: int
     offset: int
+
+
+@router.post(
+    "/variants/{product_variant_id}/images",
+    response_model=ProductImageResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_image_to_product_variant(
+    product_variant_id: UUID,
+    payload: AddProductVariantImageRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProductImageResponse:
+    try:
+        image = await add_product_variant_image(
+            session=db_session,
+            product_variant_id=product_variant_id,
+            image_data=NewProductImage(
+                image_url=str(payload.image_url),
+                sort_order=payload.sort_order,
+            ),
+        )
+        if image is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product variant not found",
+            )
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return ProductImageResponse.model_validate(image)
+
+
+@router.patch(
+    "/variant-images/{image_id}",
+    response_model=ProductImageResponse,
+)
+async def replace_image_for_product_variant(
+    image_id: UUID,
+    payload: ReplaceProductVariantImageRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProductImageResponse:
+    try:
+        image = await replace_product_variant_image(
+            session=db_session,
+            image_id=image_id,
+            image_url=str(payload.image_url),
+        )
+        if image is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product variant image not found",
+            )
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return ProductImageResponse.model_validate(image)
+
+
+@router.post(
+    "/variant-images/{image_id}/move",
+    response_model=ProductImageResponse,
+)
+async def move_image_for_product_variant(
+    image_id: UUID,
+    payload: MoveProductVariantImageRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProductImageResponse:
+    try:
+        image = await move_product_variant_image(
+            session=db_session,
+            image_id=image_id,
+            target_position=payload.position,
+        )
+        if image is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product variant image not found",
+            )
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return ProductImageResponse.model_validate(image)
+
+
+@router.delete(
+    "/variant-images/{image_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_image_for_product_variant(
+    image_id: UUID,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    try:
+        image = await delete_product_variant_image(
+            session=db_session,
+            image_id=image_id,
+        )
+        if image is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product variant image not found",
+            )
+        await db_session.commit()
+    except ProductVariantImageMinimumCountError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A product variant must retain at least one image",
+        ) from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/variants/{product_variant_id}",
+    response_model=AdminProductVariantResponse,
+)
+async def get_product_variant_for_admin(
+    product_variant_id: UUID,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminProductVariantResponse:
+    try:
+        variant = await get_admin_product_variant_by_id(
+            session=db_session,
+            product_variant_id=product_variant_id,
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    if variant is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product variant not found",
+        )
+
+    return build_admin_product_variant_response(variant)
 
 
 def build_admin_product_image_response(
@@ -284,12 +465,14 @@ async def list_products_for_admin(
     db_session: Annotated[AsyncSession, Depends(get_db_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    recent_first: bool = False,
 ) -> AdminProductsResponse:
     try:
         products = await list_admin_products(
             session=db_session,
             limit=limit,
             offset=offset,
+            recent_first=recent_first,
         )
     except SQLAlchemyError as error:
         await db_session.rollback()
@@ -605,23 +788,41 @@ async def create_product(
     db_session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> CreateProductResponse:
     try:
+        product_data = NewProduct(
+            slug=payload.slug,
+            title=payload.title,
+            description=payload.description,
+            images=tuple(
+                NewProductImage(
+                    image_url=str(image.image_url),
+                    sort_order=image.sort_order,
+                )
+                for image in payload.images
+            ),
+            sort_order=payload.sort_order,
+            is_active=payload.is_active,
+        )
+
+        if payload.variant is None:
+            created_product = await create_standalone_product(
+                session=db_session,
+                product_data=product_data,
+            )
+            await db_session.commit()
+            return CreateProductResponse(
+                product=ProductResponse.model_validate(created_product.product),
+                variant=None,
+                product_images=[
+                    ProductImageResponse.model_validate(image)
+                    for image in created_product.product_images
+                ],
+                variant_images=[],
+            )
+
         admin = await upsert_admin_user(session=db_session, payload=payload.admin)
         created = await create_product_with_variant(
             session=db_session,
-            product_data=NewProduct(
-                slug=payload.slug,
-                title=payload.title,
-                description=payload.description,
-                images=tuple(
-                    NewProductImage(
-                        image_url=str(image.image_url),
-                        sort_order=image.sort_order,
-                    )
-                    for image in payload.images
-                ),
-                sort_order=payload.sort_order,
-                is_active=payload.is_active,
-            ),
+            product_data=product_data,
             variant_data=NewProductVariant(
                 sku=payload.variant.sku,
                 title=payload.variant.title,

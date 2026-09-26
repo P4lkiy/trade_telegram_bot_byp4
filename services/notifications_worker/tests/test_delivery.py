@@ -34,7 +34,7 @@ def test_deliver_notification_sends_message_and_marks_outbox_delivered() -> None
                         idempotency_key,
                         payload
                     )
-                    VALUES ($1, 'order_accepted', 'customer', 20_000_000_000, $2, $3::jsonb)
+                    VALUES ($1, 'order_pending_review', 'admin', 20_000_000_000, $2, $3::jsonb)
                     """,
                     notification_id,
                     f"delivery-test:{notification_id}",
@@ -66,7 +66,17 @@ def test_deliver_notification_sends_message_and_marks_outbox_delivered() -> None
 
             assert json.loads(requests[0].content) == {
                 "chat_id": 20_000_000_000,
-                "text": f"Заказ #{order_id.hex[:8].upper()} принят в обработку.",
+                "text": f"Новый заказ #{order_id.hex[:8].upper()} ожидает рассмотрения.",
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "📦 Открыть заказ",
+                                "callback_data": f"admin:order:{order_id}",
+                            }
+                        ]
+                    ]
+                },
             }
 
             async with pool.acquire() as connection:

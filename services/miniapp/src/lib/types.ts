@@ -123,6 +123,7 @@ export interface CheckoutResponse {
   delivery_amount: number
   total_amount: number
   reservation_expires_at: string
+  created_at: string
 }
 
 export interface CustomerOrder {

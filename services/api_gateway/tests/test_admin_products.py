@@ -260,6 +260,54 @@ def test_create_product_rejects_empty_product_images(
     create.assert_not_awaited()
 
 
+def test_create_product_without_initial_variant(
+    fake_product_creation: tuple[FakeDbSession, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session, _ = fake_product_creation
+    product_id = UUID("00000000-0000-0000-0000-000000000006")
+    image_id = UUID("00000000-0000-0000-0000-000000000007")
+    create_standalone_product = AsyncMock(
+        return_value=SimpleNamespace(
+            product=SimpleNamespace(
+                id=product_id,
+                slug="pod-device",
+                title="Pod device",
+                description="Test product",
+                sort_order=2,
+                is_active=True,
+            ),
+            product_images=(
+                SimpleNamespace(
+                    id=image_id,
+                    image_url="https://cdn.example.com/products/pod-device/main.jpg",
+                    sort_order=0,
+                ),
+            ),
+        )
+    )
+    monkeypatch.setattr(
+        admin_products_api,
+        "create_standalone_product",
+        create_standalone_product,
+    )
+    payload = build_create_product_payload()
+    payload.pop("variant")
+    payload["images"] = [payload["images"][0]]
+
+    response = client.post(
+        "/internal/admin/products",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        json=payload,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["variant"] is None
+    assert response.json()["variant_images"] == []
+    create_standalone_product.assert_awaited_once()
+    db_session.commit.assert_awaited_once_with()
+
+
 def test_create_product_rolls_back_duplicate_values(
     fake_product_creation: tuple[FakeDbSession, AsyncMock],
 ) -> None:

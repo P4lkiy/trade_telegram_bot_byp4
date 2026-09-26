@@ -908,11 +908,17 @@ function ProductSheet({
   const initialVariant =
     product.variants.find((variant) => variant.is_available) ?? product.variants[0]
   const [selectedVariantId, setSelectedVariantId] = useState(initialVariant?.id ?? '')
+  const [selectedImageIndex, setSelectedImageIndex] = useState(0)
   const selectedVariant =
     product.variants.find((variant) => variant.id === selectedVariantId) ?? initialVariant
   const cartQuantity =
     cart.items.find((item) => item.product_variant_id === selectedVariant?.id)?.quantity ?? 0
-  const image = selectedVariant?.images[0]?.image_url ?? product.images[0]?.image_url
+  const variantImageUrls = selectedVariant?.images.map((image) => image.image_url) ?? []
+  const imageUrls =
+    variantImageUrls.length > 0
+      ? variantImageUrls
+      : product.images.map((image) => image.image_url)
+  const image = imageUrls[selectedImageIndex] ?? imageUrls[0]
   const nextQuantity = cartQuantity > 0 ? cartQuantity + 1 : 1
 
   if (!selectedVariant) {
@@ -948,7 +954,28 @@ function ProductSheet({
             <X size={20} />
           </button>
         </div>
-        <ProductImage src={image} alt={product.title} large />
+        <div className="product-gallery">
+          <ProductImage src={image} alt={product.title} large />
+          {imageUrls.length > 1 && (
+            <div className="product-image-thumbnails" aria-label={product.title}>
+              {imageUrls.map((imageUrl, index) => (
+                <button
+                  className={
+                    'product-image-thumbnail' +
+                    (index === selectedImageIndex ? ' selected' : '')
+                  }
+                  type="button"
+                  key={imageUrl + '-' + String(index)}
+                  aria-label={product.title + ' ' + String(index + 1)}
+                  aria-pressed={index === selectedImageIndex}
+                  onClick={() => setSelectedImageIndex(index)}
+                >
+                  <img src={imageUrl} alt="" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="sheet-content">
           <span className={product.is_available ? 'availability available' : 'availability'}>
             {product.is_available ? t('inStock') : t('outOfStock')}
@@ -965,7 +992,10 @@ function ProductSheet({
                   }
                   type="button"
                   key={variant.id}
-                  onClick={() => setSelectedVariantId(variant.id)}
+                  onClick={() => {
+                    setSelectedVariantId(variant.id)
+                    setSelectedImageIndex(0)
+                  }}
                   disabled={!variant.is_available}
                 >
                   <span>
@@ -1355,6 +1385,11 @@ function CheckoutSheet({
 function OrdersView({ api }: { api: StoreApi }) {
   const queryClient = useQueryClient()
   const { formatMoney, language, orderStatus, paymentMethod, t } = useI18n()
+  const formatOrderCreatedAt = (createdAt: string) =>
+    new Intl.DateTimeFormat(
+      { ru: 'ru-RU', uk: 'uk-UA', en: 'en-GB', de: 'de-DE' }[language],
+      { dateStyle: 'medium', timeStyle: 'short' },
+    ).format(new Date(createdAt))
   const ordersQuery = useQuery({
     queryKey: ['orders'],
     queryFn: () => api.listOrders(),
@@ -1412,6 +1447,7 @@ function OrdersView({ api }: { api: StoreApi }) {
                 <div>
                   <span className="order-id">{t('order', { id: shortId(order.id) })}</span>
                   <h2>{formatMoney(order.total_amount, order.currency)}</h2>
+                  <p>{t('orderCreatedAt', { date: formatOrderCreatedAt(order.created_at) })}</p>
                 </div>
                 <span className={'status-pill status-' + order.status}>
                   {orderStatus(order.status)}

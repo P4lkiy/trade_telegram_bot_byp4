@@ -1,3 +1,4 @@
+import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -16,6 +17,9 @@ CRYPTO_PAY_API_BASE_URLS = frozenset(
         "https://testnet-pay.crypt.bot/api",
     },
 )
+MINIMUM_SECRET_LENGTH = 32
+TELEGRAM_WEBHOOK_SECRET_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
+WEBHOOK_PATH_SECRET_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
 
 
 class Settings(BaseSettings):
@@ -68,6 +72,12 @@ class Settings(BaseSettings):
     delivery_pii_encryption_key: SecretStr | None = None
 
     redis_url: str | None = None
+    telegram_update_deduplication_ttl_seconds: int = Field(
+        default=172800,
+        ge=86400,
+        le=604800,
+    )
+    telegram_webhook_max_connections: int = Field(default=10, ge=1, le=100)
     rate_limit_enabled: bool = False
     rate_limit_auth_requests: int = Field(default=10, gt=0)
     rate_limit_auth_window_seconds: int = Field(default=60, gt=0)
@@ -186,6 +196,36 @@ class Settings(BaseSettings):
         if value is not None and len(value.get_secret_value()) < 32:
             raise ValueError(
                 "Customer Bot internal API secret must be at least 32 characters"
+            )
+
+        return value
+
+    @field_validator("miniapp_session_secret", "access_code_hmac_secret")
+    @classmethod
+    def validate_application_secret(cls, value: str) -> str:
+        if len(value) < MINIMUM_SECRET_LENGTH:
+            raise ValueError(
+                "Application secrets must be at least 32 characters",
+            )
+
+        return value
+
+    @field_validator("customer_webhook_secret", "admin_webhook_secret")
+    @classmethod
+    def validate_telegram_webhook_secret(cls, value: str) -> str:
+        if not TELEGRAM_WEBHOOK_SECRET_PATTERN.fullmatch(value):
+            raise ValueError(
+                "Telegram webhook secrets must be 32-256 URL-safe characters",
+            )
+
+        return value
+
+    @field_validator("customer_webhook_path_secret", "admin_webhook_path_secret")
+    @classmethod
+    def validate_webhook_path_secret(cls, value: str) -> str:
+        if not WEBHOOK_PATH_SECRET_PATTERN.fullmatch(value):
+            raise ValueError(
+                "Webhook path secrets must be 32-256 URL-safe characters",
             )
 
         return value
@@ -321,6 +361,9 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Customer Bot internal API secret is required in production"
             )
+
+        if self.app_env == "prod" and self.redis_url is None:
+            raise ValueError("REDIS_URL is required for Telegram webhook delivery")
 
         if self.payment_provider != "crypto_pay":
             return self

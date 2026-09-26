@@ -139,7 +139,10 @@ class AdminOrderResponse(BaseModel):
     id: UUID
     status: OrderStatus
     payment_method: OrderPaymentMethod
+    currency: str
+    total_amount: int
     reservation_expires_at: datetime
+    created_at: datetime
     accepted_by_user_id: UUID | None
     accepted_at: datetime | None
     canceled_by_user_id: UUID | None
@@ -201,7 +204,10 @@ def build_admin_order_response(decision: AdminOrderDecision) -> AdminOrderRespon
         id=order.id,
         status=order.status,
         payment_method=order.payment_method,
+        currency=order.currency,
+        total_amount=order.total_amount,
         reservation_expires_at=order.reservation_expires_at,
+        created_at=order.created_at,
         accepted_by_user_id=order.accepted_by_user_id,
         accepted_at=order.accepted_at,
         canceled_by_user_id=order.canceled_by_user_id,

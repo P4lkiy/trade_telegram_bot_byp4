@@ -47,6 +47,46 @@ class CreatedProduct:
     variant_images: tuple[ProductImage, ...]
 
 
+@dataclass(frozen=True)
+class CreatedStandaloneProduct:
+    product: Product
+    product_images: tuple[ProductImage, ...]
+
+
+async def create_product(
+    session: AsyncSession,
+    product_data: NewProduct,
+) -> CreatedStandaloneProduct:
+    if not product_data.images:
+        raise ValueError("product must have at least one image")
+
+    product = Product(
+        slug=product_data.slug,
+        title=product_data.title,
+        description=product_data.description,
+        sort_order=product_data.sort_order,
+        is_active=product_data.is_active,
+    )
+    session.add(product)
+    await session.flush()
+
+    product_images = tuple(
+        ProductImage(
+            product_id=product.id,
+            image_url=image_data.image_url,
+            sort_order=image_data.sort_order,
+        )
+        for image_data in product_data.images
+    )
+    session.add_all(product_images)
+    await session.flush()
+
+    return CreatedStandaloneProduct(
+        product=product,
+        product_images=product_images,
+    )
+
+
 async def create_product_with_variant(
     session: AsyncSession,
     product_data: NewProduct,
@@ -162,6 +202,7 @@ async def list_admin_products(
     session: AsyncSession,
     limit: int,
     offset: int,
+    recent_first: bool = False,
 ) -> tuple[AdminProduct, ...]:
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
@@ -169,16 +210,16 @@ async def list_admin_products(
     if offset < 0:
         raise ValueError("offset must not be negative")
 
-    statement = (
-        select(Product)
-        .order_by(
+    statement = select(Product)
+    if recent_first:
+        statement = statement.order_by(Product.created_at.desc(), Product.id.desc())
+    else:
+        statement = statement.order_by(
             Product.sort_order,
             Product.title,
             Product.id,
         )
-        .limit(limit)
-        .offset(offset)
-    )
+    statement = statement.limit(limit).offset(offset)
     products = (await session.scalars(statement)).all()
 
     return await build_admin_products(
@@ -203,6 +244,47 @@ async def get_admin_product_by_id(
     )
 
     return products[0] if products else None
+
+
+async def get_admin_product_variant_by_id(
+    session: AsyncSession,
+    product_variant_id: UUID,
+) -> AdminProductVariant | None:
+    variant = await session.get(ProductVariant, product_variant_id)
+    if variant is None:
+        return None
+
+    images_statement = (
+        select(ProductImage)
+        .where(ProductImage.product_variant_id == variant.id)
+        .order_by(
+            ProductImage.sort_order,
+            ProductImage.created_at,
+            ProductImage.id,
+        )
+    )
+    images = tuple(
+        AdminProductImage(
+            id=image.id,
+            image_url=image.image_url,
+            sort_order=image.sort_order,
+        )
+        for image in (await session.scalars(images_statement)).all()
+    )
+    return AdminProductVariant(
+        id=variant.id,
+        product_id=variant.product_id,
+        sku=variant.sku,
+        title=variant.title,
+        price_amount=variant.price_amount,
+        cost_amount=variant.cost_amount,
+        currency=variant.currency,
+        stock_quantity=variant.stock_quantity,
+        reserved_quantity=variant.reserved_quantity,
+        available_quantity=variant.stock_quantity - variant.reserved_quantity,
+        is_active=variant.is_active,
+        images=images,
+    )
 
 
 async def build_admin_products(
@@ -441,6 +523,121 @@ async def create_product_variant(
 
 class ProductVariantStockQuantityError(ValueError):
     pass
+
+
+class ProductVariantImageMinimumCountError(ValueError):
+    pass
+
+
+async def add_product_variant_image(
+    session: AsyncSession,
+    product_variant_id: UUID,
+    image_data: NewProductImage,
+) -> ProductImage | None:
+    variant = await session.get(ProductVariant, product_variant_id)
+    if variant is None:
+        return None
+
+    image = ProductImage(
+        product_variant_id=variant.id,
+        image_url=image_data.image_url,
+        sort_order=image_data.sort_order,
+    )
+    session.add(image)
+    await session.flush()
+    return image
+
+
+async def replace_product_variant_image(
+    session: AsyncSession,
+    image_id: UUID,
+    image_url: str,
+) -> ProductImage | None:
+    statement = (
+        select(ProductImage)
+        .where(
+            ProductImage.id == image_id,
+            ProductImage.product_variant_id.is_not(None),
+        )
+        .with_for_update()
+    )
+    image = (await session.scalars(statement)).one_or_none()
+    if image is None:
+        return None
+
+    image.image_url = image_url
+    await session.flush()
+    return image
+
+
+async def move_product_variant_image(
+    session: AsyncSession,
+    image_id: UUID,
+    target_position: int,
+) -> ProductImage | None:
+    target_statement = (
+        select(ProductImage)
+        .where(
+            ProductImage.id == image_id,
+            ProductImage.product_variant_id.is_not(None),
+        )
+        .with_for_update()
+    )
+    target_image = (await session.scalars(target_statement)).one_or_none()
+    if target_image is None or target_image.product_variant_id is None:
+        return None
+
+    images_statement = (
+        select(ProductImage)
+        .where(ProductImage.product_variant_id == target_image.product_variant_id)
+        .order_by(
+            ProductImage.sort_order,
+            ProductImage.created_at,
+            ProductImage.id,
+        )
+        .with_for_update()
+    )
+    images = list((await session.scalars(images_statement)).all())
+    images.remove(target_image)
+    images.insert(min(target_position, len(images)), target_image)
+
+    for position, image in enumerate(images):
+        image.sort_order = position
+
+    await session.flush()
+    return target_image
+
+
+async def delete_product_variant_image(
+    session: AsyncSession,
+    image_id: UUID,
+) -> ProductImage | None:
+    target_statement = (
+        select(ProductImage)
+        .where(
+            ProductImage.id == image_id,
+            ProductImage.product_variant_id.is_not(None),
+        )
+        .with_for_update()
+    )
+    image = (await session.scalars(target_statement)).one_or_none()
+    if image is None or image.product_variant_id is None:
+        return None
+
+    images_statement = (
+        select(ProductImage)
+        .where(ProductImage.product_variant_id == image.product_variant_id)
+        .with_for_update()
+    )
+    images = (await session.scalars(images_statement)).all()
+    if len(images) <= 1:
+        raise ProductVariantImageMinimumCountError(
+            "a product variant must have at least one image",
+        )
+
+    await session.delete(image)
+    await session.flush()
+    return image
 
 
 @dataclass(frozen=True)

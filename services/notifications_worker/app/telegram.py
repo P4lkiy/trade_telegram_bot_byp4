@@ -23,13 +23,18 @@ class TelegramNotifier:
         bot_token: str,
         recipient_telegram_user_id: int,
         text: str,
+        reply_markup: dict[str, object] | None = None,
     ) -> None:
+        payload: dict[str, object] = {
+            "chat_id": recipient_telegram_user_id,
+            "text": text,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+
         response = await self._client.post(
             f"https://api.telegram.org/bot{bot_token}/sendMessage",
-            json={
-                "chat_id": recipient_telegram_user_id,
-                "text": text,
-            },
+            json=payload,
         )
         payload: dict[str, Any] = {}
         try:

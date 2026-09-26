@@ -84,6 +84,57 @@ def test_create_access_code_sends_protected_request() -> None:
     asyncio.run(scenario())
 
 
+def test_get_order_details_requests_recipient_data_for_admin_card() -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.params["include_recipient_details"] == "true"
+            return httpx.Response(
+                200,
+                json={
+                    "id": "00000000-0000-0000-0000-000000000040",
+                    "status": "pending_review",
+                    "payment_method": "cash",
+                    "payment": None,
+                    "total_amount": 262300,
+                    "currency": "EUR",
+                    "created_at": "2030-01-01T12:00:00Z",
+                    "delivery": {
+                        "method_title": "Courier delivery",
+                        "status": "pending",
+                        "recipient_name": "Anna Customer",
+                        "recipient_phone": "+49123456789",
+                        "address": "Main street 1",
+                    },
+                    "items": [
+                        {
+                            "product_title": "Pod device",
+                            "variant_title": "Mango, 20 mg",
+                            "quantity": 2,
+                        }
+                    ],
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            details = await client.get_order_details(
+                UUID("00000000-0000-0000-0000-000000000040")
+            )
+
+        assert details.recipient_phone == "+49123456789"
+        assert details.created_at == datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
+        assert details.address == "Main street 1"
+        assert details.items[0].quantity == 2
+
+    asyncio.run(scenario())
+
+
 def test_create_access_code_rejects_invalid_internal_secret() -> None:
     async def scenario() -> None:
         async def handler(_: httpx.Request) -> httpx.Response:
@@ -151,6 +202,397 @@ def test_create_access_code_rejects_invalid_api_response() -> None:
     asyncio.run(scenario())
 
 
+def test_get_analytics_overview_sends_internal_request() -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            assert request.url.path == "/internal/admin/analytics/overview"
+            assert request.url.params["period_start"] == "2030-01-01T00:00:00+00:00"
+            return httpx.Response(
+                200,
+                json={
+                    "period_start": "2030-01-01T00:00:00Z",
+                    "period_end": "2030-02-01T00:00:00Z",
+                    "orders_created_count": 8,
+                    "orders_canceled_count": 1,
+                    "pending_review_count": 2,
+                    "awaiting_payment_count": 3,
+                    "money": [
+                        {
+                            "currency": "EUR",
+                            "paid_amount": 12000,
+                            "items_revenue_amount": 10000,
+                            "items_cost_amount": 6500,
+                            "items_profit_amount": 3500,
+                            "paid_orders_count": 4,
+                        }
+                    ],
+                    "top_variants": [],
+                    "low_stock_variants": [],
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            overview = await client.get_analytics_overview(
+                period_start=datetime(2030, 1, 1, tzinfo=UTC),
+                period_end=datetime(2030, 2, 1, tzinfo=UTC),
+            )
+
+        assert overview.money[0].items_profit_amount == 3500
+        assert overview.money[0].paid_orders_count == 4
+
+    asyncio.run(scenario())
+
+
+def test_list_products_returns_safe_summaries() -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/internal/admin/products"
+            assert request.url.params == httpx.QueryParams(
+                {"limit": "50", "offset": "0", "recent_first": "false"}
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": "00000000-0000-0000-0000-000000000010",
+                            "title": "Pod device",
+                            "is_active": True,
+                        },
+                    ],
+                    "limit": 50,
+                    "offset": 0,
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            products = await client.list_products()
+
+        assert len(products) == 1
+        assert products[0].id == UUID("00000000-0000-0000-0000-000000000010")
+        assert products[0].title == "Pod device"
+
+    asyncio.run(scenario())
+
+
+def build_admin_product_details_payload() -> dict[str, object]:
+    return {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "slug": "the-great-gatsby",
+        "title": "The Great Gatsby",
+        "description": "A novel",
+        "sort_order": 0,
+        "is_active": True,
+        "images": [
+            {
+                "id": "00000000-0000-0000-0000-000000000011",
+                "image_url": "https://images.example/catalog/gatsby.webp",
+                "sort_order": 0,
+            }
+        ],
+        "variants": [
+            {
+                "id": "00000000-0000-0000-0000-000000000012",
+                "product_id": "00000000-0000-0000-0000-000000000010",
+                "sku": "GATSBY-HC",
+                "title": "Hardcover",
+                "price_amount": 1999,
+                "cost_amount": 900,
+                "currency": "EUR",
+                "stock_quantity": 8,
+                "reserved_quantity": 1,
+                "available_quantity": 7,
+                "is_active": True,
+                "images": [],
+            }
+        ],
+    }
+
+
+def test_product_management_requests_use_protected_api() -> None:
+    async def scenario() -> None:
+        product_id = UUID("00000000-0000-0000-0000-000000000010")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            assert request.url.path == f"/internal/admin/products/{product_id}"
+            if request.method == "GET":
+                return httpx.Response(200, json=build_admin_product_details_payload())
+            if request.method == "PATCH":
+                assert json.loads(request.content) == {"title": "The New Gatsby"}
+                payload = build_admin_product_details_payload()
+                payload["title"] = "The New Gatsby"
+                return httpx.Response(200, json=payload)
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            raise AssertionError(f"Unexpected method: {request.method}")
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            product = await client.get_product(product_id)
+            updated_product = await client.update_product(
+                product_id,
+                title="The New Gatsby",
+            )
+            await client.archive_product(product_id)
+
+        assert product.variants[0].available_quantity == 7
+        assert updated_product.title == "The New Gatsby"
+
+    asyncio.run(scenario())
+
+
+def test_product_variant_management_requests_use_protected_api() -> None:
+    async def scenario() -> None:
+        variant_id = UUID("00000000-0000-0000-0000-000000000012")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            assert request.url.path == f"/internal/admin/products/variants/{variant_id}"
+            payload = build_admin_product_details_payload()["variants"][0]
+            assert isinstance(payload, dict)
+            if request.method == "GET":
+                return httpx.Response(200, json=payload)
+            if request.method == "PATCH":
+                assert json.loads(request.content) == {
+                    "admin": {
+                        "telegram_user_id": 123,
+                        "telegram_username": "mark_admin",
+                        "first_name": "Mark",
+                        "last_name": None,
+                        "language_code": "ru",
+                    },
+                    "stock_quantity": 12,
+                    "stock_adjustment_reason": "Inventory delivery",
+                }
+                return httpx.Response(200, json=payload)
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            raise AssertionError(f"Unexpected method: {request.method}")
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            variant = await client.get_product_variant(variant_id)
+            await client.update_product_variant(
+                variant_id,
+                admin=build_admin_actor(),
+                stock_quantity=12,
+                stock_adjustment_reason="Inventory delivery",
+            )
+            await client.archive_product_variant(variant_id)
+
+        assert variant.product_id == UUID("00000000-0000-0000-0000-000000000010")
+        assert variant.cost_amount == 900
+        assert variant.reserved_quantity == 1
+
+    asyncio.run(scenario())
+
+
+def test_product_variant_image_requests_use_protected_api() -> None:
+    async def scenario() -> None:
+        variant_id = UUID("00000000-0000-0000-0000-000000000012")
+        image_id = UUID("00000000-0000-0000-0000-000000000013")
+        image_payload = {
+            "id": str(image_id),
+            "image_url": "https://images.example/catalog/new.webp",
+            "sort_order": 0,
+        }
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            if request.method == "POST" and request.url.path.endswith("/images"):
+                assert json.loads(request.content) == {
+                    "image_url": "https://images.example/catalog/new.webp",
+                    "sort_order": 1,
+                }
+                return httpx.Response(201, json=image_payload)
+            if request.method == "PATCH":
+                assert request.url.path == (
+                    f"/internal/admin/products/variant-images/{image_id}"
+                )
+                assert json.loads(request.content) == {
+                    "image_url": "https://images.example/catalog/replaced.webp",
+                }
+                return httpx.Response(200, json=image_payload)
+            if request.method == "POST" and request.url.path.endswith("/move"):
+                assert json.loads(request.content) == {"position": 0}
+                return httpx.Response(200, json=image_payload)
+            if request.method == "DELETE":
+                assert request.url.path == (
+                    f"/internal/admin/products/variant-images/{image_id}"
+                )
+                return httpx.Response(204)
+            raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            added_image = await client.add_product_variant_image(
+                variant_id,
+                image_url="https://images.example/catalog/new.webp",
+                sort_order=1,
+            )
+            await client.replace_product_variant_image(
+                image_id,
+                image_url="https://images.example/catalog/replaced.webp",
+            )
+            await client.move_product_variant_image(image_id, position=0)
+            await client.delete_product_variant_image(image_id)
+
+        assert added_image.id == image_id
+        assert added_image.sort_order == 0
+
+    asyncio.run(scenario())
+
+
+def test_create_product_variant_sends_admin_and_image_urls() -> None:
+    async def scenario() -> None:
+        product_id = UUID("00000000-0000-0000-0000-000000000010")
+        variant_id = UUID("00000000-0000-0000-0000-000000000011")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == f"/internal/admin/products/{product_id}/variants"
+            payload = json.loads(request.content)
+            assert payload["admin"]["telegram_user_id"] == 123
+            assert payload["currency"] == "EUR"
+            assert payload["images"] == [
+                {
+                    "image_url": "https://images.example/catalog/variant.jpg",
+                    "sort_order": 0,
+                }
+            ]
+            return httpx.Response(
+                201,
+                json={
+                    "variant": {
+                        "id": str(variant_id),
+                        "product_id": str(product_id),
+                        "sku": "BOOK-HARDCOVER",
+                        "title": "Hardcover",
+                        "price_amount": 1999,
+                        "cost_amount": 900,
+                        "currency": "EUR",
+                        "stock_quantity": 20,
+                        "is_active": True,
+                    },
+                    "images": [
+                        {
+                            "id": "00000000-0000-0000-0000-000000000012",
+                            "image_url": "https://images.example/catalog/variant.jpg",
+                            "sort_order": 0,
+                        }
+                    ],
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            variant = await client.create_product_variant(
+                product_id=product_id,
+                admin=build_admin_actor(),
+                sku="BOOK-HARDCOVER",
+                title="Hardcover",
+                price_amount=1999,
+                cost_amount=900,
+                stock_quantity=20,
+                image_urls=("https://images.example/catalog/variant.jpg",),
+            )
+
+        assert variant.id == variant_id
+        assert variant.image_urls == ("https://images.example/catalog/variant.jpg",)
+
+    asyncio.run(scenario())
+
+
+def test_create_delivery_method_sends_internal_request() -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == "POST"
+            assert request.url.path == "/internal/admin/delivery-methods"
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            assert json.loads(request.content) == {
+                "code": "berlin-courier",
+                "kind": "courier",
+                "title": "Berlin courier",
+                "description": "Same-day delivery",
+                "price_amount": 499,
+                "currency": "EUR",
+            }
+            return httpx.Response(
+                201,
+                json={
+                    "id": "00000000-0000-0000-0000-000000000050",
+                    "code": "berlin-courier",
+                    "kind": "courier",
+                    "title": "Berlin courier",
+                    "description": "Same-day delivery",
+                    "price_amount": 499,
+                    "currency": "EUR",
+                    "sort_order": 0,
+                    "is_active": True,
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client,
+                internal_api_secret="test-internal-secret",
+            )
+            method = await client.create_delivery_method(
+                code="berlin-courier",
+                kind="courier",
+                title="Berlin courier",
+                description="Same-day delivery",
+                price_amount=499,
+            )
+
+        assert method.code == "berlin-courier"
+        assert method.price_amount == 499
+
+    asyncio.run(scenario())
+
+
 def test_pending_review_orders_are_read_with_internal_secret() -> None:
     async def scenario() -> None:
         received_request: httpx.Request | None = None
@@ -210,6 +652,7 @@ def test_pending_review_orders_are_read_with_internal_secret() -> None:
         assert len(orders) == 1
         assert orders[0].id == UUID("00000000-0000-0000-0000-000000000040")
         assert orders[0].payment_method == "cash"
+        assert orders[0].created_at == datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
         assert orders[0].items[0].quantity == 2
         assert received_request is not None
         assert received_request.method == "GET"

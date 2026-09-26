@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +10,20 @@ class Settings(BaseSettings):
     admin_telegram_user_ids: frozenset[int]
     admin_bot_internal_api_secret: SecretStr
     api_gateway_base_url: str = "http://127.0.0.1:8000"
+    media_service_base_url: str = "http://127.0.0.1:8001"
+    media_service_internal_api_secret: SecretStr
+    media_max_image_bytes: int = Field(
+        default=8 * 1024 * 1024,
+        ge=1,
+        le=20 * 1024 * 1024,
+    )
+    media_max_images_per_variant: int = Field(default=8, ge=1, le=20)
+    redis_url: SecretStr | None = None
+    telegram_fsm_state_ttl_seconds: int = Field(
+        default=604800,
+        ge=3600,
+        le=2592000,
+    )
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../../.env"),
@@ -43,6 +57,26 @@ class Settings(BaseSettings):
             )
 
         return value
+
+    @field_validator("media_service_internal_api_secret")
+    @classmethod
+    def validate_media_service_internal_api_secret(
+        cls,
+        value: SecretStr,
+    ) -> SecretStr:
+        if len(value.get_secret_value()) < 32:
+            raise ValueError(
+                "Media Service internal API secret must be at least 32 characters"
+            )
+
+        return value
+
+    @model_validator(mode="after")
+    def validate_runtime_configuration(self) -> "Settings":
+        if self.app_env == "prod" and self.redis_url is None:
+            raise ValueError("REDIS_URL is required in production webhook mode")
+
+        return self
 
 
 @lru_cache

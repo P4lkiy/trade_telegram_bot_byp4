@@ -106,6 +106,7 @@ class CheckoutResponse(BaseModel):
     delivery_amount: int
     total_amount: int
     reservation_expires_at: datetime
+    created_at: datetime
     items: list[CheckoutItemResponse]
     delivery: CheckoutDeliveryResponse
 
@@ -129,6 +130,7 @@ def build_checkout_response(result: CheckoutResult) -> CheckoutResponse:
         delivery_amount=result.order.delivery_amount,
         total_amount=result.order.total_amount,
         reservation_expires_at=result.order.reservation_expires_at,
+        created_at=result.order.created_at,
         items=[
             CheckoutItemResponse(
                 product_variant_id=item.product_variant_id,

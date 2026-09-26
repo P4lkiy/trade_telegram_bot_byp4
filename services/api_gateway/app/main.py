@@ -19,22 +19,25 @@ from app.api.webhooks import router as webhooks_router
 from app.api.admin_access_codes import router as admin_access_codes_router
 from app.api.admin_users import router as admin_users_router
 from app.api.admin_orders import router as admin_orders_router
+from app.api.admin_analytics import router as admin_analytics_router
 from app.api.catalog import router as catalog_router
 from app.api.carts import router as carts_router
 from app.api.customer_users import router as customer_users_router
 from app.core.config import settings
 from app.middleware.request_size import RequestBodySizeLimitMiddleware
 from app.security.rate_limit import RedisRateLimiter
+from app.services.telegram_updates import TelegramUpdatePublisher
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.rate_limiter = None
+    app.state.telegram_update_publisher = None
     redis: Redis | None = None
 
-    if settings.rate_limit_enabled:
+    if settings.rate_limit_enabled or settings.app_env == "prod":
         if settings.redis_url is None:
-            raise RuntimeError("Rate limiting requires REDIS_URL")
+            raise RuntimeError("Telegram webhook delivery requires REDIS_URL")
 
         redis = Redis.from_url(
             settings.redis_url,
@@ -45,9 +48,15 @@ async def lifespan(app: FastAPI):
             await redis.ping()
         except RedisError as error:
             await redis.aclose()
-            raise RuntimeError("Rate limiter Redis connection failed") from error
+            raise RuntimeError(
+                "Redis connection for webhook delivery failed"
+            ) from error
 
         app.state.rate_limiter = RedisRateLimiter(redis)
+        app.state.telegram_update_publisher = TelegramUpdatePublisher(
+            redis=redis,
+            deduplication_ttl_seconds=settings.telegram_update_deduplication_ttl_seconds,
+        )
 
     try:
         yield
@@ -81,6 +90,7 @@ app.include_router(admin_delivery_methods_router)
 app.include_router(admin_access_codes_router)
 app.include_router(admin_users_router)
 app.include_router(admin_orders_router)
+app.include_router(admin_analytics_router)
 app.include_router(catalog_router)
 app.include_router(carts_router)
 app.include_router(orders_router)

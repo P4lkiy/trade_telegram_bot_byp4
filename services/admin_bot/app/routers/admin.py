@@ -1,21 +1,274 @@
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from aiogram import Router, html
+from aiogram import F, Router, html
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import Message, User
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    User,
+)
 
 from app.clients.api_gateway import (
     AdminActor,
     AdminOrder,
+    AdminOrderDetails,
+    AnalyticsOverview,
     ApiGatewayAuthenticationError,
     ApiGatewayClient,
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
     PendingReviewOrder,
 )
+from app.clients.media_service import MediaServiceClient
 from app.filters.admin import AdminOnly
+from app.routers.delivery_methods import register_delivery_method_handlers
+from app.routers.product_browser import register_product_browser_handlers
+from app.routers.product_creation import register_product_creation_handlers
+from app.routers.product_variant_management import (
+    register_product_variant_management_handlers,
+)
+from app.routers.product_variants import register_product_variant_handlers
+from app.ui.admin_menu import MAIN_MENU_TEXT, build_main_menu
+
+ANALYTICS_TIMEZONE = ZoneInfo("Europe/Berlin")
+
+MENU_SCREENS: dict[str, tuple[str, tuple[tuple[str, str], ...], str]] = {
+    "orders": (
+        "<b>Заказы</b>\nВыберите список или поиск.",
+        (
+            ("🆕 Новые", "orders-new"),
+            ("⏳ Ожидают оплату", "orders-awaiting-payment"),
+            ("💳 Оплачены", "orders-paid"),
+            ("📦 В обработке", "orders-processing"),
+            ("✅ Готовы к выдаче", "orders-ready"),
+            ("🏁 Завершённые", "orders-completed"),
+            ("🚫 Отменённые", "orders-cancelled"),
+            ("🔎 Поиск по номеру", "orders-search"),
+        ),
+        "main",
+    ),
+    "products": (
+        "<b>Товары</b>\nКаталог, варианты, остатки и фотографии.",
+        (
+            ("➕ Создать товар", "products-create"),
+            ("➕ Добавить вариант", "products-add-variant"),
+            ("📚 Все товары", "products-list"),
+            ("🔎 Найти товар", "products-search"),
+            ("🗃️ Архив", "products-archive"),
+        ),
+        "main",
+    ),
+    "access-codes": (
+        "<b>Коды доступа</b>\nУправление доступом клиентов.",
+        (
+            ("➕ Создать код", "codes-create"),
+            ("🔎 Найти код", "codes-search"),
+            ("🕓 История кодов", "codes-history"),
+        ),
+        "main",
+    ),
+    "delivery": (
+        "<b>Доставка</b>\nМетоды самовывоза и курьерской доставки.",
+        (
+            ("➕ Создать метод", "delivery-create"),
+            ("🚚 Активные методы", "delivery-list"),
+            ("🗃️ Архив", "delivery-archive"),
+        ),
+        "main",
+    ),
+    "analytics": (
+        "<b>Аналитика</b>\nВыберите период отчёта.",
+        (
+            ("📅 Сегодня", "analytics-today"),
+            ("📆 7 дней", "analytics-week"),
+            ("📈 Текущий месяц", "analytics-month"),
+            ("📉 Прошлый месяц", "analytics-last-month"),
+            ("🗓️ Свой период", "analytics-custom"),
+        ),
+        "main",
+    ),
+    "settings": (
+        "<b>Настройки</b>\nПараметры магазина и уведомлений.",
+        (
+            ("🔔 Уведомления", "settings-notifications"),
+            ("👤 Профиль администратора", "settings-profile"),
+        ),
+        "main",
+    ),
+}
+
+
+def build_screen_keyboard(
+    buttons: tuple[tuple[str, str], ...],
+    parent: str,
+) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=label, callback_data=f"admin:{target}")]
+        for label, target in buttons
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(text="⬅️ Назад", callback_data=f"admin:{parent}"),
+            InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main"),
+        ]
+    )
+    return InlineKeyboardMarkup(
+        inline_keyboard=rows,
+    )
+
+
+def build_placeholder_screen(screen: str) -> tuple[str, InlineKeyboardMarkup]:
+    title = screen.replace("-", " ").capitalize()
+    parent = screen.rsplit("-", 1)[0] if "-" in screen else "main"
+    return (
+        f"<b>{title}</b>\nЭтот сценарий будет подключён следующим этапом.",
+        build_screen_keyboard((), parent),
+    )
+
+
+def get_menu_screen(screen: str) -> tuple[str, InlineKeyboardMarkup]:
+    if screen == "main":
+        return MAIN_MENU_TEXT, build_main_menu()
+
+    menu_screen = MENU_SCREENS.get(screen)
+    if menu_screen is None:
+        return build_placeholder_screen(screen)
+
+    text, buttons, parent = menu_screen
+    return text, build_screen_keyboard(buttons, parent)
+
+
+def build_access_code_duration_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🕐 1 день", callback_data="admin:codes:issue:1"
+                ),
+                InlineKeyboardButton(
+                    text="📅 7 дней", callback_data="admin:codes:issue:7"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🗓️ 30 дней", callback_data="admin:codes:issue:30"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Назад", callback_data="admin:access-codes"
+                ),
+                InlineKeyboardButton(
+                    text="🏠 Главное меню", callback_data="admin:main"
+                ),
+            ],
+        ]
+    )
+
+
+def build_access_code_confirmation_keyboard(days: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Создать код",
+                    callback_data=f"admin:codes:confirm:{days}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Изменить срок", callback_data="admin:codes-create"
+                )
+            ],
+            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main")],
+        ]
+    )
+
+
+def build_issued_access_code_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="➕ Ещё один код", callback_data="admin:codes-create"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ К кодам доступа", callback_data="admin:access-codes"
+                )
+            ],
+            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main")],
+        ]
+    )
+
+
+async def show_main_menu(message: Message) -> None:
+    await message.answer(
+        MAIN_MENU_TEXT,
+        parse_mode=ParseMode.HTML,
+        reply_markup=build_main_menu(),
+    )
+
+
+async def edit_admin_menu(
+    callback: CallbackQuery,
+    *,
+    text: str,
+    reply_markup: InlineKeyboardMarkup,
+) -> None:
+    await callback.answer()
+    if callback.message is None:
+        return
+
+    await callback.message.edit_text(
+        text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=reply_markup,
+    )
+
+
+async def issue_access_code_from_callback(
+    callback: CallbackQuery,
+    api_gateway_client: ApiGatewayClient,
+    expires_in_days: int,
+) -> None:
+    admin_user = callback.from_user
+    if admin_user is None or callback.message is None:
+        return
+
+    await callback.answer()
+    try:
+        issued_code = await api_gateway_client.create_access_code(
+            admin=build_admin_actor(admin_user),
+            expires_in_days=expires_in_days,
+        )
+    except ApiGatewayAuthenticationError:
+        await callback.message.edit_text(
+            "Ошибка авторизации внутреннего API. Проверь настройку сервера.",
+            reply_markup=build_screen_keyboard((), "access-codes"),
+        )
+        return
+    except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+        await callback.message.edit_text(
+            "Сервис кодов временно недоступен. Повтори попытку позже.",
+            reply_markup=build_screen_keyboard((), "access-codes"),
+        )
+        return
+
+    expires_at = issued_code.expires_at.astimezone(UTC)
+    await callback.message.edit_text(
+        "<b>Код доступа создан</b>\n\n"
+        f"{html.code(issued_code.access_code)}\n\n"
+        f"Действует до: {expires_at:%d.%m.%Y %H:%M UTC}",
+        parse_mode=ParseMode.HTML,
+        reply_markup=build_issued_access_code_keyboard(),
+    )
 
 
 def build_admin_actor(admin_user: User) -> AdminActor:
@@ -68,14 +321,408 @@ def format_pending_review_orders(orders: tuple[PendingReviewOrder, ...]) -> str:
         sections.append(
             "Заказ "
             f"{order.id}\n"
+            f"Создан: {format_order_created_at(order.created_at)}\n"
             f"Оплата: {order.payment_method}\n"
-            f"Сумма: {order.total_amount} {order.currency}\n"
+            f"Сумма: {format_order_money(order.total_amount, order.currency)}\n"
             f"Доставка: {order.delivery_title}{pickup_point}\n"
             f"Товары:\n{items}",
         )
 
     result = "\n\n".join(sections)
     return result[:3900]
+
+
+def format_order_money(amount: int, currency: str) -> str:
+    major, minor = divmod(amount, 100)
+    return f"{major:,}.{minor:02d} {currency}".replace(",", " ")
+
+
+def format_order_created_at(created_at: datetime) -> str:
+    return created_at.astimezone(UTC).strftime("%d.%m.%Y %H:%M UTC")
+
+
+def build_analytics_period(
+    period: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[str, datetime, datetime] | None:
+    current_time = now or datetime.now(UTC)
+    if current_time.tzinfo is None or current_time.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+
+    current_time = current_time.astimezone(ANALYTICS_TIMEZONE)
+    if period == "today":
+        start = current_time.replace(hour=0, minute=0, second=0, microsecond=0)
+        return "Сегодня", start.astimezone(UTC), current_time.astimezone(UTC)
+    if period == "week":
+        return (
+            "Последние 7 дней",
+            (current_time - timedelta(days=7)).astimezone(UTC),
+            current_time.astimezone(UTC),
+        )
+    if period in {"month", "last-month"}:
+        current_month_start = current_time.replace(
+            day=1,
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        if period == "month":
+            return (
+                "Текущий месяц",
+                current_month_start.astimezone(UTC),
+                current_time.astimezone(UTC),
+            )
+
+        previous_month_end = current_month_start
+        previous_month_start = (current_month_start - timedelta(days=1)).replace(day=1)
+        return (
+            "Прошлый месяц",
+            previous_month_start.astimezone(UTC),
+            previous_month_end.astimezone(UTC),
+        )
+    return None
+
+
+def format_analytics_time(value: datetime) -> str:
+    return value.astimezone(ANALYTICS_TIMEZONE).strftime("%d.%m.%Y %H:%M %Z")
+
+
+def format_analytics_overview(
+    *,
+    title: str,
+    overview: AnalyticsOverview,
+) -> str:
+    money_lines = [
+        (
+            f"<b>{html.quote(item.currency)}</b>: "
+            f"оплачено {format_order_money(item.paid_amount, item.currency)}; "
+            f"товаровая прибыль {format_order_money(item.items_profit_amount, item.currency)}"
+        )
+        for item in overview.money
+    ]
+    if not money_lines:
+        money_lines.append("Оплаченных заказов за период нет.")
+
+    top_variants = (
+        "\n".join(
+            (
+                f"{index}. {html.quote(item.product_title)} / "
+                f"{html.quote(item.variant_title)} — {item.quantity} шт."
+            )
+            for index, item in enumerate(overview.top_variants, start=1)
+        )
+        or "Продаж за период нет."
+    )
+    low_stock = (
+        "\n".join(
+            (
+                f"• {html.quote(item.product_title)} / "
+                f"{html.quote(item.variant_title)} — доступно {item.available_quantity}"
+            )
+            for item in overview.low_stock_variants
+        )
+        or "Активных вариантов пока нет."
+    )
+
+    return (
+        f"<b>Аналитика: {html.quote(title)}</b>\n"
+        f"Период: {format_analytics_time(overview.period_start)} — "
+        f"{format_analytics_time(overview.period_end)}\n\n"
+        f"Создано заказов: <b>{overview.orders_created_count}</b>\n"
+        f"Отменено: <b>{overview.orders_canceled_count}</b>\n"
+        f"Сейчас на проверке: <b>{overview.pending_review_count}</b>\n"
+        f"Сейчас ожидают оплату: <b>{overview.awaiting_payment_count}</b>\n\n"
+        f"<b>Деньги</b>\n{'\n'.join(money_lines)}\n\n"
+        f"<b>Топ вариантов</b>\n{top_variants}\n\n"
+        f"<b>Остатки</b>\n{low_stock}"
+    )
+
+
+def build_analytics_overview_keyboard(period: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔄 Обновить", callback_data=f"admin:analytics-{period}"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ К периодам", callback_data="admin:analytics"
+                ),
+                InlineKeyboardButton(
+                    text="🏠 Главное меню", callback_data="admin:main"
+                ),
+            ],
+        ]
+    )
+
+
+async def show_analytics_overview(
+    callback: CallbackQuery,
+    api_gateway_client: ApiGatewayClient,
+    period: str,
+) -> None:
+    selected_period = build_analytics_period(period)
+    if selected_period is None:
+        await callback.answer("Некорректный период", show_alert=True)
+        return
+
+    title, period_start, period_end = selected_period
+    try:
+        overview = await api_gateway_client.get_analytics_overview(
+            period_start=period_start,
+            period_end=period_end,
+        )
+    except ApiGatewayAuthenticationError:
+        await callback.answer("Ошибка авторизации API", show_alert=True)
+        return
+    except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+        await callback.answer("Сервис аналитики временно недоступен", show_alert=True)
+        return
+
+    await edit_admin_menu(
+        callback,
+        text=format_analytics_overview(title=title, overview=overview),
+        reply_markup=build_analytics_overview_keyboard(period),
+    )
+
+
+def format_order_details(order: AdminOrderDetails) -> str:
+    items = "\n".join(
+        f"- {item.quantity} x {item.product_title} ({item.variant_title})"
+        for item in order.items
+    )
+    payment_status = order.payment_status or "не создана"
+    recipient_name = order.recipient_name or "не указано"
+    recipient_phone = order.recipient_phone or "не указан"
+    address = order.address or "не указан"
+    return (
+        f"<b>Заказ #{order.id.hex[:8].upper()}</b>\n\n"
+        f"Создан: {format_order_created_at(order.created_at)}\n"
+        f"Статус: {html.quote(order.status)}\n"
+        f"Оплата: {html.quote(order.payment_method)} ({html.quote(payment_status)})\n"
+        f"Сумма: {format_order_money(order.total_amount, html.quote(order.currency))}\n\n"
+        f"<b>Доставка</b>\n"
+        f"Метод: {html.quote(order.delivery_title)}\n"
+        f"Статус: {html.quote(order.delivery_status)}\n\n"
+        f"<b>Получатель</b>\n"
+        f"Имя: {html.quote(recipient_name)}\n"
+        f"Телефон: {html.quote(recipient_phone)}\n"
+        f"Адрес: {html.quote(address)}\n\n"
+        f"<b>Товары</b>\n{html.quote(items)}"
+    )
+
+
+def build_order_list_keyboard(
+    orders: tuple[PendingReviewOrder, ...],
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=(
+                    f"📦 #{order.id.hex[:8].upper()} · "
+                    f"{format_order_money(order.total_amount, order.currency)}"
+                ),
+                callback_data=f"admin:order:{order.id}",
+            )
+        ]
+        for order in orders
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:orders"),
+            InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_order_details_keyboard(
+    order_id: UUID,
+    *,
+    order_status: str | None = None,
+    payment_method: str | None = None,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="🔄 Обновить", callback_data=f"admin:order:{order_id}"
+            )
+        ]
+    ]
+
+    if order_status in {None, "pending_review"}:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="✅ Принять в обработку",
+                    callback_data=f"admin:order-action:accept:{order_id}",
+                )
+            ]
+        )
+
+    if order_status in {None, "awaiting_payment"} and payment_method in {None, "cash"}:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="💶 Подтвердить наличную оплату",
+                    callback_data=f"admin:order-action:cash:{order_id}",
+                )
+            ]
+        )
+
+    if order_status in {None, "pending_review", "awaiting_payment"}:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🚫 Отменить заказ",
+                    callback_data=f"admin:order-cancel:{order_id}",
+                )
+            ]
+        )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="⬅️ К новым заказам", callback_data="admin:orders-new"
+            ),
+            InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_order_cancel_confirmation_keyboard(order_id: UUID) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🚫 Да, отменить заказ",
+                    callback_data=f"admin:order-cancel-confirm:{order_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Назад к заказу",
+                    callback_data=f"admin:order:{order_id}",
+                )
+            ],
+        ]
+    )
+
+
+async def show_pending_review_orders(
+    callback: CallbackQuery,
+    api_gateway_client: ApiGatewayClient,
+) -> None:
+    try:
+        orders = await api_gateway_client.get_pending_review_orders()
+    except ApiGatewayAuthenticationError:
+        await callback.answer("Ошибка авторизации API", show_alert=True)
+        return
+    except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+        await callback.answer("Сервис заказов временно недоступен", show_alert=True)
+        return
+
+    text = "<b>Новые заказы</b>\nВыберите заказ для просмотра."
+    if not orders:
+        text = "<b>Новые заказы</b>\nСейчас новых заказов нет."
+
+    await edit_admin_menu(
+        callback,
+        text=text,
+        reply_markup=build_order_list_keyboard(orders),
+    )
+
+
+async def show_order_details(
+    callback: CallbackQuery,
+    api_gateway_client: ApiGatewayClient,
+    order_id: UUID,
+) -> None:
+    try:
+        order = await api_gateway_client.get_order_details(order_id)
+    except ApiGatewayAuthenticationError:
+        await callback.answer("Ошибка авторизации API", show_alert=True)
+        return
+    except ApiGatewayUnavailableError:
+        await callback.answer("Сервис заказов временно недоступен", show_alert=True)
+        return
+    except ApiGatewayResponseError:
+        await callback.answer("Заказ недоступен", show_alert=True)
+        return
+
+    await edit_admin_menu(
+        callback,
+        text=format_order_details(order),
+        reply_markup=build_order_details_keyboard(
+            order.id,
+            order_status=order.status,
+            payment_method=order.payment_method,
+        ),
+    )
+
+
+async def perform_order_action(
+    callback: CallbackQuery,
+    api_gateway_client: ApiGatewayClient,
+    order_id: UUID,
+    action: str,
+) -> None:
+    admin_user = callback.from_user
+    if admin_user is None or callback.message is None:
+        return
+
+    try:
+        if action == "accept":
+            order = await api_gateway_client.accept_order(
+                order_id=order_id,
+                admin=build_admin_actor(admin_user),
+            )
+            result_text = "Заказ принят в обработку."
+        elif action == "cash":
+            order = await api_gateway_client.confirm_cash_payment(
+                order_id=order_id,
+                admin=build_admin_actor(admin_user),
+            )
+            result_text = "Наличная оплата подтверждена."
+        elif action == "cancel":
+            order = await api_gateway_client.cancel_order(
+                order_id=order_id,
+                admin=build_admin_actor(admin_user),
+            )
+            result_text = "Заказ отменён."
+        else:
+            await callback.answer("Некорректное действие", show_alert=True)
+            return
+    except ApiGatewayAuthenticationError:
+        await callback.answer("Ошибка авторизации API", show_alert=True)
+        return
+    except ApiGatewayUnavailableError:
+        await callback.answer("Сервис заказов временно недоступен", show_alert=True)
+        return
+    except ApiGatewayResponseError:
+        await callback.answer(
+            "Действие сейчас недоступно для этого заказа", show_alert=True
+        )
+        return
+
+    await callback.answer(result_text)
+    await callback.message.edit_text(
+        "<b>Заказ обновлён</b>\n\n"
+        f"{html.quote(result_text)}\n"
+        f"Статус заказа: {html.quote(order.status)}\n"
+        f"Статус оплаты: {html.quote(order.payment_status or 'не создана')}",
+        parse_mode=ParseMode.HTML,
+        reply_markup=build_order_details_keyboard(
+            order.id,
+            order_status=order.status,
+            payment_method=order.payment_method,
+        ),
+    )
 
 
 async def handle_create_access_code(
@@ -244,6 +891,9 @@ def format_accepted_order(order: AdminOrder) -> str:
 def create_admin_router(
     allowed_user_ids: frozenset[int],
     api_gateway_client: ApiGatewayClient,
+    media_service_client: MediaServiceClient,
+    media_max_images_per_variant: int,
+    media_max_image_bytes: int,
 ) -> Router:
     router = Router(name="admin")
     admin_only = AdminOnly(allowed_user_ids)
@@ -253,7 +903,160 @@ def create_admin_router(
 
     @router.message(CommandStart())
     async def start_admin(message: Message) -> None:
-        await message.answer("Панель администратора готова.")
+        await show_main_menu(message)
+
+    @router.message(Command("menu"))
+    async def open_admin_menu(message: Message) -> None:
+        await show_main_menu(message)
+
+    @router.callback_query(F.data == "admin:orders-new")
+    async def open_new_orders(callback: CallbackQuery) -> None:
+        await show_pending_review_orders(callback, api_gateway_client)
+
+    @router.callback_query(
+        F.data.in_(
+            {
+                "admin:analytics-today",
+                "admin:analytics-week",
+                "admin:analytics-month",
+                "admin:analytics-last-month",
+            }
+        )
+    )
+    async def open_analytics_period(callback: CallbackQuery) -> None:
+        period = (callback.data or "").removeprefix("admin:analytics-")
+        await show_analytics_overview(callback, api_gateway_client, period)
+
+    @router.callback_query(F.data == "admin:codes-create")
+    async def choose_access_code_duration(callback: CallbackQuery) -> None:
+        await edit_admin_menu(
+            callback,
+            text="<b>Создать код доступа</b>\nВыберите срок действия.",
+            reply_markup=build_access_code_duration_keyboard(),
+        )
+
+    @router.callback_query(F.data.startswith("admin:codes:issue:"))
+    async def confirm_access_code_duration(callback: CallbackQuery) -> None:
+        raw_days = (
+            callback.data.removeprefix("admin:codes:issue:") if callback.data else ""
+        )
+        if raw_days not in {"1", "7", "30"}:
+            await callback.answer("Некорректный срок", show_alert=True)
+            return
+
+        await edit_admin_menu(
+            callback,
+            text=(f"<b>Подтвердите создание кода</b>\nСрок действия: {raw_days} дн."),
+            reply_markup=build_access_code_confirmation_keyboard(int(raw_days)),
+        )
+
+    @router.callback_query(F.data.startswith("admin:codes:confirm:"))
+    async def confirm_access_code(callback: CallbackQuery) -> None:
+        raw_days = (
+            callback.data.removeprefix("admin:codes:confirm:") if callback.data else ""
+        )
+        if raw_days not in {"1", "7", "30"}:
+            await callback.answer("Некорректный срок", show_alert=True)
+            return
+
+        await issue_access_code_from_callback(
+            callback,
+            api_gateway_client,
+            expires_in_days=int(raw_days),
+        )
+
+    @router.callback_query(F.data.regexp(r"^admin:order:[0-9a-f-]{36}$"))
+    async def open_order(callback: CallbackQuery) -> None:
+        raw_order_id = (
+            callback.data.removeprefix("admin:order:") if callback.data else ""
+        )
+        order_id = parse_order_id(raw_order_id)
+        if order_id is None:
+            await callback.answer("Некорректный номер заказа", show_alert=True)
+            return
+
+        await show_order_details(callback, api_gateway_client, order_id)
+
+    @router.callback_query(F.data.startswith("admin:order-action:"))
+    async def apply_order_action(callback: CallbackQuery) -> None:
+        raw_parts = (callback.data or "").split(":")
+        if len(raw_parts) != 4:
+            await callback.answer("Некорректное действие", show_alert=True)
+            return
+
+        _, _, action, raw_order_id = raw_parts
+        order_id = parse_order_id(raw_order_id)
+        if order_id is None:
+            await callback.answer("Некорректный номер заказа", show_alert=True)
+            return
+
+        await perform_order_action(callback, api_gateway_client, order_id, action)
+
+    @router.callback_query(F.data.startswith("admin:order-cancel-confirm:"))
+    async def confirm_order_cancel(callback: CallbackQuery) -> None:
+        raw_order_id = (callback.data or "").removeprefix("admin:order-cancel-confirm:")
+        order_id = parse_order_id(raw_order_id)
+        if order_id is None:
+            await callback.answer("Некорректный номер заказа", show_alert=True)
+            return
+
+        await perform_order_action(callback, api_gateway_client, order_id, "cancel")
+
+    @router.callback_query(F.data.startswith("admin:order-cancel:"))
+    async def request_order_cancel(callback: CallbackQuery) -> None:
+        raw_order_id = (callback.data or "").removeprefix("admin:order-cancel:")
+        order_id = parse_order_id(raw_order_id)
+        if order_id is None:
+            await callback.answer("Некорректный номер заказа", show_alert=True)
+            return
+
+        await edit_admin_menu(
+            callback,
+            text=(
+                "<b>Отменить заказ?</b>\n\n"
+                "Это действие освободит зарезервированный остаток."
+            ),
+            reply_markup=build_order_cancel_confirmation_keyboard(order_id),
+        )
+
+    register_product_variant_handlers(
+        router=router,
+        api_gateway_client=api_gateway_client,
+        media_service_client=media_service_client,
+        max_images=media_max_images_per_variant,
+        max_image_bytes=media_max_image_bytes,
+    )
+    register_product_creation_handlers(
+        router=router,
+        api_gateway_client=api_gateway_client,
+        media_service_client=media_service_client,
+        max_images=media_max_images_per_variant,
+        max_image_bytes=media_max_image_bytes,
+    )
+    register_product_browser_handlers(
+        router=router,
+        api_gateway_client=api_gateway_client,
+    )
+    register_product_variant_management_handlers(
+        router=router,
+        api_gateway_client=api_gateway_client,
+        media_service_client=media_service_client,
+        max_image_bytes=media_max_image_bytes,
+    )
+    register_delivery_method_handlers(
+        router=router,
+        api_gateway_client=api_gateway_client,
+    )
+
+    @router.callback_query(F.data.startswith("admin:"))
+    async def open_admin_section(callback: CallbackQuery) -> None:
+        section = callback.data.removeprefix("admin:") if callback.data else ""
+        text, reply_markup = get_menu_screen(section)
+        await edit_admin_menu(
+            callback,
+            text=text,
+            reply_markup=reply_markup,
+        )
 
     @router.message(Command("code"))
     async def create_access_code(message: Message) -> None:
@@ -263,7 +1066,7 @@ def create_admin_router(
         )
 
     @router.message(Command("new_orders"))
-    async def list_new_orders(message: Message) -> None:
+    async def list_new_orders_command(message: Message) -> None:
         await handle_list_pending_review_orders(
             message=message,
             api_gateway_client=api_gateway_client,

@@ -52,6 +52,7 @@ def build_checkout_result(
             delivery_amount=2500,
             total_amount=262300,
             reservation_expires_at=RESERVATION_EXPIRES_AT,
+            created_at=RESERVATION_EXPIRES_AT,
         ),
         items=(
             SimpleNamespace(
@@ -156,6 +157,7 @@ def test_checkout_creates_order(
         "delivery_amount": 2500,
         "total_amount": 262300,
         "reservation_expires_at": "2030-01-01T12:00:00Z",
+        "created_at": "2030-01-01T12:00:00Z",
         "items": [
             {
                 "product_variant_id": str(VARIANT_ID),

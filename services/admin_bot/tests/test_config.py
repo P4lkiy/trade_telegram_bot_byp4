@@ -15,6 +15,8 @@ def test_settings_loads_admin_allowlist_from_env_file(
         "ADMIN_TELEGRAM_USER_IDS",
         "ADMIN_BOT_INTERNAL_API_SECRET",
         "API_GATEWAY_BASE_URL",
+        "MEDIA_SERVICE_BASE_URL",
+        "MEDIA_SERVICE_INTERNAL_API_SECRET",
     ):
         monkeypatch.delenv(variable_name, raising=False)
 
@@ -23,7 +25,9 @@ def test_settings_loads_admin_allowlist_from_env_file(
         "ADMIN_BOT_TOKEN=test-token\n"
         "ADMIN_TELEGRAM_USER_IDS=[123, 456]\n"
         f"ADMIN_BOT_INTERNAL_API_SECRET={TEST_INTERNAL_API_SECRET}\n"
-        "API_GATEWAY_BASE_URL=http://api.local:8000\n",
+        "API_GATEWAY_BASE_URL=http://api.local:8000\n"
+        "MEDIA_SERVICE_BASE_URL=http://media.local:8001\n"
+        f"MEDIA_SERVICE_INTERNAL_API_SECRET={TEST_INTERNAL_API_SECRET}\n",
         encoding="utf-8",
     )
 
@@ -36,6 +40,8 @@ def test_settings_loads_admin_allowlist_from_env_file(
         == TEST_INTERNAL_API_SECRET
     )
     assert settings.api_gateway_base_url == "http://api.local:8000"
+    assert settings.media_service_base_url == "http://media.local:8001"
+    assert settings.media_max_images_per_variant == 8
 
 
 @pytest.mark.parametrize("admin_telegram_user_ids", [[], [0], [-1]])
@@ -47,6 +53,7 @@ def test_settings_rejects_invalid_admin_allowlist(
             admin_bot_token="test-token",
             admin_telegram_user_ids=admin_telegram_user_ids,
             admin_bot_internal_api_secret=TEST_INTERNAL_API_SECRET,
+            media_service_internal_api_secret=TEST_INTERNAL_API_SECRET,
         )
 
 
@@ -56,4 +63,17 @@ def test_settings_rejects_short_internal_api_secret() -> None:
             admin_bot_token="test-token",
             admin_telegram_user_ids=[123],
             admin_bot_internal_api_secret="too-short",
+            media_service_internal_api_secret=TEST_INTERNAL_API_SECRET,
+        )
+
+
+def test_settings_requires_redis_for_production_webhook_mode() -> None:
+    with pytest.raises(ValidationError, match="REDIS_URL"):
+        Settings(
+            _env_file=None,
+            app_env="prod",
+            admin_bot_token="test-token",
+            admin_telegram_user_ids=[123],
+            admin_bot_internal_api_secret=TEST_INTERNAL_API_SECRET,
+            media_service_internal_api_secret=TEST_INTERNAL_API_SECRET,
         )

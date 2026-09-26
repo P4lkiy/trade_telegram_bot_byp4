@@ -21,7 +21,11 @@ from app.outbox import (
 )
 from app.retry import build_retry_delay
 from app.telegram import TelegramDeliveryError, TelegramNotifier
-from app.templates import NotificationTemplateError, render_notification_text
+from app.templates import (
+    NotificationTemplateError,
+    build_notification_reply_markup,
+    render_notification_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +137,7 @@ async def deliver_notification(
 
     try:
         text = render_notification_text(notification)
+        reply_markup = build_notification_reply_markup(notification)
     except NotificationTemplateError as error:
         await mark_notification_dead(
             pool=database_pool,
@@ -155,6 +160,7 @@ async def deliver_notification(
             bot_token=bot_token,
             recipient_telegram_user_id=notification.recipient_telegram_user_id,
             text=text,
+            reply_markup=reply_markup,
         )
     except TelegramDeliveryError as error:
         if not error.retryable:
