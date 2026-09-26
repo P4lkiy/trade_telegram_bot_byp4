@@ -11,17 +11,22 @@ npm install
 npm run dev
 ```
 
-Укажи в `.env` публичный адрес API Gateway:
+Укажи в локальном `.env` Mini App публичный адрес API Gateway:
 
 ```dotenv
 VITE_API_BASE_URL=http://localhost:8000
-VITE_SUPPORT_URL=https://t.me/your_support_account
-VITE_FEEDBACK_URL=https://t.me/your_feedback_account
 ```
 
-`VITE_SUPPORT_URL` и `VITE_FEEDBACK_URL` используются кнопками в меню настроек.
-Пока значение не задано, Mini App показывает сообщение о том, что ссылка ещё не
-настроена.
+Ссылки для кнопок поддержки и отзыва указываются в корневом `.env` проекта:
+
+```dotenv
+MINIAPP_SUPPORT_URL=https://t.me/your_support_account
+MINIAPP_FEEDBACK_URL=https://t.me/your_feedback_account
+```
+
+Допускаются только HTTPS-ссылки. Эти два адреса видны пользователям Mini App,
+поэтому не помещай в них токены и другие секреты. После изменения перезапусти
+Vite; без ссылок приложение сообщит, что они пока не настроены.
 
 Для запуска без Telegram есть изолированный режим с тестовыми товарами:
 

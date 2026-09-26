@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +12,15 @@ from app.api.admin_actor import AdminActorRequest
 from app.core.config import settings
 from app.db.models.access_code import AccessCodeStatus
 from app.db.session import get_db_session
+from app.security.access_code_crypto import (
+    AccessCodeFormatError,
+    calculate_access_code_digest,
+)
+from app.services.admin_access_code_browser import (
+    AccessCodeRecord,
+    find_admin_access_code,
+    list_admin_access_codes,
+)
 from app.services.access_codes import create_access_code
 from app.services.users import upsert_telegram_user
 
@@ -32,6 +41,92 @@ class CreateAccessCodeResponse(BaseModel):
     access_code: str
     status: AccessCodeStatus
     expires_at: datetime
+
+
+class AccessCodeRecordResponse(BaseModel):
+    id: UUID
+    status: AccessCodeStatus
+    created_at: datetime
+    expires_at: datetime
+    redeemed_at: datetime | None
+    revoked_at: datetime | None
+    redeemed_by_telegram_user_id: int | None
+
+
+class AccessCodeHistoryResponse(BaseModel):
+    items: list[AccessCodeRecordResponse]
+    has_more: bool
+
+
+class FindAccessCodeRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=64)
+
+
+def build_record_response(record: AccessCodeRecord) -> AccessCodeRecordResponse:
+    return AccessCodeRecordResponse(
+        id=record.code.id,
+        status=record.code.status,
+        created_at=record.code.created_at,
+        expires_at=record.code.expires_at,
+        redeemed_at=record.code.redeemed_at,
+        revoked_at=record.code.revoked_at,
+        redeemed_by_telegram_user_id=record.redeemed_by_telegram_user_id,
+    )
+
+
+@router.get("", response_model=AccessCodeHistoryResponse)
+async def read_access_code_history(
+    response: Response,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+    offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    limit: Annotated[int, Query(ge=1, le=20)] = 10,
+) -> AccessCodeHistoryResponse:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        page = await list_admin_access_codes(db_session, offset=offset, limit=limit)
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+    return AccessCodeHistoryResponse(
+        items=[build_record_response(record) for record in page.items],
+        has_more=page.has_more,
+    )
+
+
+@router.post("/lookup", response_model=AccessCodeRecordResponse)
+async def lookup_access_code(
+    payload: FindAccessCodeRequest,
+    response: Response,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AccessCodeRecordResponse:
+    response.headers["Cache-Control"] = "no-store"
+    query = payload.query.strip()
+    try:
+        code_id = UUID(query)
+        digest = None
+    except ValueError:
+        code_id = None
+        try:
+            digest = calculate_access_code_digest(
+                access_code=query, secret=settings.access_code_hmac_secret
+            )
+        except AccessCodeFormatError:
+            raise HTTPException(status_code=404, detail="Code not found") from None
+
+    try:
+        record = await find_admin_access_code(
+            db_session, code_id=code_id, code_digest=digest
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+    if record is None:
+        raise HTTPException(status_code=404, detail="Code not found")
+    return build_record_response(record)
 
 
 @router.post(

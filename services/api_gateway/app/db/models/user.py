@@ -75,6 +75,11 @@ class User(Base):
         default=True,
         server_default=true(),
     )
+    admin_order_notifications_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+    )
     is_admin: Mapped[bool] = mapped_column(
         Boolean,
         default=False,

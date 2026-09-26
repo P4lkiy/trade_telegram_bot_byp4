@@ -1,10 +1,12 @@
-from datetime import UTC, datetime, timedelta
+import re
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from aiogram import F, Router, html
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -16,6 +18,7 @@ from aiogram.types import (
 from app.clients.api_gateway import (
     AdminActor,
     AdminOrder,
+    AdminOrderBrowsePage,
     AdminOrderDetails,
     AnalyticsOverview,
     ApiGatewayAuthenticationError,
@@ -26,6 +29,8 @@ from app.clients.api_gateway import (
 )
 from app.clients.media_service import MediaServiceClient
 from app.filters.admin import AdminOnly
+from app.routers.admin_codes import register_admin_code_handlers
+from app.routers.admin_settings import register_admin_settings_handlers
 from app.routers.delivery_methods import register_delivery_method_handlers
 from app.routers.product_browser import register_product_browser_handlers
 from app.routers.product_creation import register_product_creation_handlers
@@ -33,9 +38,19 @@ from app.routers.product_variant_management import (
     register_product_variant_management_handlers,
 )
 from app.routers.product_variants import register_product_variant_handlers
+from app.states.admin_workflows import CustomAnalytics, SearchOrder
 from app.ui.admin_menu import MAIN_MENU_TEXT, build_main_menu
 
 ANALYTICS_TIMEZONE = ZoneInfo("Europe/Berlin")
+ORDER_PAGE_SIZE = 10
+ORDER_BUCKET_TITLES = {
+    "awaiting-payment": "Ожидают оплату",
+    "paid": "Оплачены",
+    "processing": "В обработке",
+    "ready": "Готовы к выдаче",
+    "completed": "Завершённые",
+    "cancelled": "Отменённые",
+}
 
 MENU_SCREENS: dict[str, tuple[str, tuple[tuple[str, str], ...], str]] = {
     "orders": (
@@ -93,7 +108,7 @@ MENU_SCREENS: dict[str, tuple[str, tuple[tuple[str, str], ...], str]] = {
         "main",
     ),
     "settings": (
-        "<b>Настройки</b>\nПараметры магазина и уведомлений.",
+        "<b>Настройки</b>\nУведомления и профиль администратора.",
         (
             ("🔔 Уведомления", "settings-notifications"),
             ("👤 Профиль администратора", "settings-profile"),
@@ -122,22 +137,13 @@ def build_screen_keyboard(
     )
 
 
-def build_placeholder_screen(screen: str) -> tuple[str, InlineKeyboardMarkup]:
-    title = screen.replace("-", " ").capitalize()
-    parent = screen.rsplit("-", 1)[0] if "-" in screen else "main"
-    return (
-        f"<b>{title}</b>\nЭтот сценарий будет подключён следующим этапом.",
-        build_screen_keyboard((), parent),
-    )
-
-
 def get_menu_screen(screen: str) -> tuple[str, InlineKeyboardMarkup]:
     if screen == "main":
         return MAIN_MENU_TEXT, build_main_menu()
 
     menu_screen = MENU_SCREENS.get(screen)
     if menu_screen is None:
-        return build_placeholder_screen(screen)
+        return MAIN_MENU_TEXT, build_main_menu()
 
     text, buttons, parent = menu_screen
     return text, build_screen_keyboard(buttons, parent)
@@ -385,6 +391,38 @@ def build_analytics_period(
     return None
 
 
+def parse_custom_analytics_dates(
+    start_text: str,
+    end_text: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[datetime, datetime] | None:
+    if not (
+        re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_text)
+        and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_text)
+    ):
+        return None
+    try:
+        start_date = date.fromisoformat(start_text)
+        end_date = date.fromisoformat(end_text)
+    except ValueError:
+        return None
+    current_time = (now or datetime.now(UTC)).astimezone(ANALYTICS_TIMEZONE)
+    if end_date < start_date or end_date > current_time.date():
+        return None
+    if (end_date - start_date).days > 365:
+        return None
+    period_start = datetime.combine(start_date, datetime.min.time(), ANALYTICS_TIMEZONE)
+    next_day = end_date + timedelta(days=1)
+    period_end = min(
+        datetime.combine(next_day, datetime.min.time(), ANALYTICS_TIMEZONE),
+        current_time,
+    )
+    if period_start >= period_end:
+        return None
+    return period_start.astimezone(UTC), period_end.astimezone(UTC)
+
+
 def format_analytics_time(value: datetime) -> str:
     return value.astimezone(ANALYTICS_TIMEZONE).strftime("%d.%m.%Y %H:%M %Z")
 
@@ -540,6 +578,80 @@ def build_order_list_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def build_order_browse_keyboard(
+    page: AdminOrderBrowsePage,
+    *,
+    bucket: str | None,
+    offset: int,
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=(
+                    f"📦 #{order.id.hex[:8].upper()} · "
+                    f"{format_order_money(order.total_amount, order.currency)}"
+                ),
+                callback_data=f"admin:order:{order.id}",
+            )
+        ]
+        for order in page.items
+    ]
+    if bucket is not None:
+        navigation = []
+        if offset:
+            navigation.append(
+                InlineKeyboardButton(
+                    text="⬅️ Предыдущие",
+                    callback_data=f"admin:orders-page:{bucket}:{max(0, offset - ORDER_PAGE_SIZE)}",
+                )
+            )
+        if page.has_more:
+            navigation.append(
+                InlineKeyboardButton(
+                    text="Следующие ➡️",
+                    callback_data=f"admin:orders-page:{bucket}:{offset + ORDER_PAGE_SIZE}",
+                )
+            )
+        if navigation:
+            rows.append(navigation)
+    rows.append(
+        [
+            InlineKeyboardButton(text="⬅️ К заказам", callback_data="admin:orders"),
+            InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def show_order_browse_page(
+    callback: CallbackQuery,
+    api_gateway_client: ApiGatewayClient,
+    *,
+    bucket: str,
+    offset: int = 0,
+) -> None:
+    try:
+        page = await api_gateway_client.browse_orders(
+            bucket=bucket, offset=offset, limit=ORDER_PAGE_SIZE
+        )
+    except ApiGatewayAuthenticationError:
+        await callback.answer("Ошибка авторизации API", show_alert=True)
+        return
+    except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+        await callback.answer("Сервис заказов временно недоступен", show_alert=True)
+        return
+
+    title = ORDER_BUCKET_TITLES[bucket]
+    text = f"<b>{title}</b>\nВыберите заказ."
+    if not page.items:
+        text = f"<b>{title}</b>\nЗаказов пока нет."
+    await edit_admin_menu(
+        callback,
+        text=text,
+        reply_markup=build_order_browse_keyboard(page, bucket=bucket, offset=offset),
+    )
+
+
 def build_order_details_keyboard(
     order_id: UUID,
     *,
@@ -586,9 +698,7 @@ def build_order_details_keyboard(
 
     rows.append(
         [
-            InlineKeyboardButton(
-                text="⬅️ К новым заказам", callback_data="admin:orders-new"
-            ),
+            InlineKeyboardButton(text="⬅️ К заказам", callback_data="admin:orders"),
             InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main"),
         ]
     )
@@ -914,6 +1024,86 @@ def create_admin_router(
         await show_pending_review_orders(callback, api_gateway_client)
 
     @router.callback_query(
+        F.data.in_({f"admin:orders-{bucket}" for bucket in ORDER_BUCKET_TITLES})
+    )
+    async def open_order_bucket(callback: CallbackQuery) -> None:
+        bucket = (callback.data or "").removeprefix("admin:orders-")
+        await show_order_browse_page(callback, api_gateway_client, bucket=bucket)
+
+    @router.callback_query(F.data.startswith("admin:orders-page:"))
+    async def open_order_page(callback: CallbackQuery) -> None:
+        parts = (callback.data or "").split(":")
+        if len(parts) != 4 or parts[2] not in ORDER_BUCKET_TITLES:
+            await callback.answer("Некорректная страница", show_alert=True)
+            return
+        try:
+            offset = int(parts[3])
+        except ValueError:
+            await callback.answer("Некорректная страница", show_alert=True)
+            return
+        if offset < 0 or offset > 10000 or offset % ORDER_PAGE_SIZE:
+            await callback.answer("Некорректная страница", show_alert=True)
+            return
+        await show_order_browse_page(
+            callback, api_gateway_client, bucket=parts[2], offset=offset
+        )
+
+    @router.callback_query(F.data == "admin:orders-search")
+    async def request_order_number(callback: CallbackQuery, state: FSMContext) -> None:
+        await state.clear()
+        await state.set_state(SearchOrder.query)
+        await edit_admin_menu(
+            callback,
+            text="<b>Поиск заказа</b>\nОтправьте короткий номер (8 символов) или полный UUID.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="✖️ Отменить",
+                            callback_data="admin:orders-search-cancel",
+                        )
+                    ]
+                ]
+            ),
+        )
+
+    @router.callback_query(F.data == "admin:orders-search-cancel")
+    async def cancel_order_search(callback: CallbackQuery, state: FSMContext) -> None:
+        await state.clear()
+        text, keyboard = get_menu_screen("orders")
+        await edit_admin_menu(callback, text=text, reply_markup=keyboard)
+
+    @router.message(SearchOrder.query, F.text)
+    async def search_order(message: Message, state: FSMContext) -> None:
+        query = (message.text or "").strip()
+        if not (
+            re.fullmatch(r"[0-9a-fA-F]{8}", query)
+            or (len(query) == 36 and parse_order_id(query) is not None)
+        ):
+            await message.answer(
+                "Введите 8 шестнадцатеричных символов или полный UUID заказа."
+            )
+            return
+        try:
+            page = await api_gateway_client.browse_orders(
+                query=query, limit=ORDER_PAGE_SIZE
+            )
+        except ApiGatewayAuthenticationError:
+            await message.answer("Ошибка авторизации API.")
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await message.answer("Сервис заказов временно недоступен. Повторите позже.")
+            return
+        await state.clear()
+        await message.answer(
+            "<b>Результаты поиска</b>\nВыберите заказ."
+            if page.items
+            else "<b>Результаты поиска</b>\nНичего не найдено.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_order_browse_keyboard(page, bucket=None, offset=0),
+        )
+
+    @router.callback_query(
         F.data.in_(
             {
                 "admin:analytics-today",
@@ -926,6 +1116,96 @@ def create_admin_router(
     async def open_analytics_period(callback: CallbackQuery) -> None:
         period = (callback.data or "").removeprefix("admin:analytics-")
         await show_analytics_overview(callback, api_gateway_client, period)
+
+    @router.callback_query(F.data == "admin:analytics-custom")
+    async def request_analytics_start(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        await state.clear()
+        await state.set_state(CustomAnalytics.start_date)
+        await edit_admin_menu(
+            callback,
+            text="<b>Свой период</b>\nВведите начальную дату в формате YYYY-MM-DD.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="✖️ Отменить",
+                            callback_data="admin:analytics-custom-cancel",
+                        )
+                    ]
+                ]
+            ),
+        )
+
+    @router.callback_query(F.data == "admin:analytics-custom-cancel")
+    async def cancel_custom_analytics(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        await state.clear()
+        text, keyboard = get_menu_screen("analytics")
+        await edit_admin_menu(callback, text=text, reply_markup=keyboard)
+
+    @router.message(CustomAnalytics.start_date, F.text)
+    async def receive_analytics_start(message: Message, state: FSMContext) -> None:
+        raw_date = (message.text or "").strip()
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
+                raise ValueError
+            selected = date.fromisoformat(raw_date)
+        except ValueError:
+            await message.answer("Введите дату в формате YYYY-MM-DD.")
+            return
+        if selected > datetime.now(ANALYTICS_TIMEZONE).date():
+            await message.answer("Начальная дата не может быть в будущем.")
+            return
+        await state.update_data(start_date=raw_date)
+        await state.set_state(CustomAnalytics.end_date)
+        await message.answer(
+            "Введите конечную дату YYYY-MM-DD включительно (не более 366 дней).",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="✖️ Отменить",
+                            callback_data="admin:analytics-custom-cancel",
+                        )
+                    ]
+                ]
+            ),
+        )
+
+    @router.message(CustomAnalytics.end_date, F.text)
+    async def receive_analytics_end(message: Message, state: FSMContext) -> None:
+        data = await state.get_data()
+        start_text = data.get("start_date", "")
+        end_text = (message.text or "").strip()
+        period = parse_custom_analytics_dates(start_text, end_text)
+        if period is None:
+            await message.answer(
+                "Проверьте даты: YYYY-MM-DD, конец не раньше начала и не более 366 дней."
+            )
+            return
+        try:
+            overview = await api_gateway_client.get_analytics_overview(
+                period_start=period[0], period_end=period[1]
+            )
+        except ApiGatewayAuthenticationError:
+            await message.answer("Ошибка авторизации API.")
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await message.answer(
+                "Аналитика временно недоступна. Повторите отправку конечной даты."
+            )
+            return
+        await state.clear()
+        await message.answer(
+            format_analytics_overview(
+                title=f"{start_text} — {end_text}", overview=overview
+            ),
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_screen_keyboard((), "analytics"),
+        )
 
     @router.callback_query(F.data == "admin:codes-create")
     async def choose_access_code_duration(callback: CallbackQuery) -> None:
@@ -1047,6 +1327,8 @@ def create_admin_router(
         router=router,
         api_gateway_client=api_gateway_client,
     )
+    register_admin_code_handlers(router, api_gateway_client)
+    register_admin_settings_handlers(router, api_gateway_client)
 
     @router.callback_query(F.data.startswith("admin:"))
     async def open_admin_section(callback: CallbackQuery) -> None:

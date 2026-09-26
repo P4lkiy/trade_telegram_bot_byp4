@@ -8,6 +8,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.access_codes import router as access_codes_router
 from app.api.admin_products import router as admin_products_router
+from app.api.admin_profile import router as admin_profile_router
 from app.api.auth import router as auth_router
 from app.api.delivery_methods import router as delivery_methods_router
 from app.api.me import router as me_router
@@ -86,6 +87,7 @@ app.include_router(me_router)
 app.include_router(access_codes_router)
 app.include_router(customer_users_router)
 app.include_router(admin_products_router)
+app.include_router(admin_profile_router)
 app.include_router(admin_delivery_methods_router)
 app.include_router(admin_access_codes_router)
 app.include_router(admin_users_router)

@@ -40,6 +40,32 @@ class IssuedAccessCode:
 
 
 @dataclass(frozen=True)
+class AccessCodeRecord:
+    id: UUID
+    status: str
+    created_at: datetime
+    expires_at: datetime
+    redeemed_at: datetime | None
+    revoked_at: datetime | None
+    redeemed_by_telegram_user_id: int | None
+
+
+@dataclass(frozen=True)
+class AccessCodePage:
+    items: tuple[AccessCodeRecord, ...]
+    has_more: bool
+
+
+@dataclass(frozen=True)
+class AdminProfile:
+    telegram_user_id: int
+    telegram_username: str | None
+    first_name: str | None
+    last_name: str | None
+    admin_order_notifications_enabled: bool
+
+
+@dataclass(frozen=True)
 class PendingReviewOrderItem:
     product_title: str
     variant_title: str
@@ -56,6 +82,23 @@ class PendingReviewOrder:
     delivery_title: str
     pickup_point_code: str | None
     items: tuple[PendingReviewOrderItem, ...]
+
+
+@dataclass(frozen=True)
+class AdminOrderSummary:
+    id: UUID
+    status: str
+    delivery_status: str
+    payment_method: str
+    total_amount: int
+    currency: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class AdminOrderBrowsePage:
+    items: tuple[AdminOrderSummary, ...]
+    has_more: bool
 
 
 @dataclass(frozen=True)
@@ -283,6 +326,131 @@ class ApiGatewayClient:
             raise ApiGatewayResponseError(
                 "API Gateway returned an invalid response",
             ) from error
+
+    async def list_access_codes(
+        self, *, offset: int = 0, limit: int = 10
+    ) -> AccessCodePage:
+        if offset < 0 or not 1 <= limit <= 20:
+            raise ValueError("Invalid pagination")
+        try:
+            response = await self._http_client.get(
+                "/internal/admin/access-codes",
+                headers=self._build_internal_headers(),
+                params={"offset": offset, "limit": limit},
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload["items"], list):
+                raise TypeError("Invalid code history")
+            if not isinstance(payload["has_more"], bool):
+                raise TypeError("Invalid pagination marker")
+            return AccessCodePage(
+                items=tuple(
+                    self._parse_access_code_record(item) for item in payload["items"]
+                ),
+                has_more=payload["has_more"],
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
+    async def find_access_code(self, query: str) -> AccessCodeRecord | None:
+        if not query or len(query) > 64:
+            raise ValueError("Invalid code query")
+        try:
+            response = await self._http_client.post(
+                "/internal/admin/access-codes/lookup",
+                headers=self._build_internal_headers(),
+                json={"query": query},
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        if response.status_code == 404:
+            return None
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            return self._parse_access_code_record(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
+    async def get_admin_profile(self, admin: AdminActor) -> AdminProfile:
+        return await self._request_admin_profile(
+            "POST", "/internal/admin/profile", self._build_admin_payload(admin)
+        )
+
+    async def set_admin_notifications(
+        self, admin: AdminActor, *, enabled: bool
+    ) -> AdminProfile:
+        payload = self._build_admin_payload(admin)
+        payload["enabled"] = enabled
+        return await self._request_admin_profile(
+            "PATCH", "/internal/admin/profile/notifications", payload
+        )
+
+    async def _request_admin_profile(
+        self, method: str, path: str, payload: dict[str, object]
+    ) -> AdminProfile:
+        try:
+            response = await self._http_client.request(
+                method, path, headers=self._build_internal_headers(), json=payload
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            raw = response.json()
+            if not isinstance(raw, dict):
+                raise TypeError("Invalid admin profile")
+            telegram_user_id = self._require_positive_int(
+                raw["telegram_user_id"], "Telegram user ID"
+            )
+            enabled = raw["admin_order_notifications_enabled"]
+            if not isinstance(enabled, bool):
+                raise TypeError("Notification setting must be boolean")
+            return AdminProfile(
+                telegram_user_id=telegram_user_id,
+                telegram_username=self._optional_string(
+                    raw["telegram_username"], "Username"
+                ),
+                first_name=self._optional_string(raw["first_name"], "First name"),
+                last_name=self._optional_string(raw["last_name"], "Last name"),
+                admin_order_notifications_enabled=enabled,
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
+    @classmethod
+    def _parse_access_code_record(cls, payload: object) -> AccessCodeRecord:
+        if not isinstance(payload, dict):
+            raise TypeError("Access code record must be an object")
+        redeemed_by = payload["redeemed_by_telegram_user_id"]
+        if redeemed_by is not None:
+            redeemed_by = cls._require_positive_int(redeemed_by, "Redeemer ID")
+        return AccessCodeRecord(
+            id=UUID(cls._require_string(payload["id"], "Code ID")),
+            status=cls._require_string(payload["status"], "Code status"),
+            created_at=cls._require_datetime(payload["created_at"], "Creation time"),
+            expires_at=cls._require_datetime(payload["expires_at"], "Expiry"),
+            redeemed_at=(
+                cls._require_datetime(payload["redeemed_at"], "Redemption time")
+                if payload["redeemed_at"] is not None
+                else None
+            ),
+            revoked_at=(
+                cls._require_datetime(payload["revoked_at"], "Revocation time")
+                if payload["revoked_at"] is not None
+                else None
+            ),
+            redeemed_by_telegram_user_id=redeemed_by,
+        )
 
     async def get_pending_review_orders(
         self,
@@ -784,6 +952,71 @@ class ApiGatewayClient:
         except (KeyError, TypeError, ValueError) as error:
             raise ApiGatewayResponseError(
                 "API Gateway returned an invalid response",
+            ) from error
+
+    async def browse_orders(
+        self,
+        *,
+        bucket: str | None = None,
+        query: str | None = None,
+        offset: int = 0,
+        limit: int = 10,
+    ) -> AdminOrderBrowsePage:
+        if (bucket is None) == (query is None):
+            raise ValueError("Specify exactly one of bucket or query")
+        if offset < 0 or not 1 <= limit <= 20:
+            raise ValueError("Invalid pagination")
+
+        params: dict[str, str | int] = {"offset": offset, "limit": limit}
+        if bucket is not None:
+            params["bucket"] = bucket
+        if query is not None:
+            params["query"] = query
+        try:
+            response = await self._http_client.get(
+                "/internal/admin/orders/browse",
+                headers=self._build_internal_headers(),
+                params=params,
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload["items"], list):
+                raise TypeError("Invalid order page")
+            if not isinstance(payload["has_more"], bool):
+                raise TypeError("Invalid pagination marker")
+            items = []
+            for item in payload["items"]:
+                if not isinstance(item, dict):
+                    raise TypeError("Invalid order summary")
+                items.append(
+                    AdminOrderSummary(
+                        id=UUID(self._require_string(item["id"], "Order ID")),
+                        status=self._require_string(item["status"], "Order status"),
+                        delivery_status=self._require_string(
+                            item["delivery_status"], "Delivery status"
+                        ),
+                        payment_method=self._require_string(
+                            item["payment_method"], "Payment method"
+                        ),
+                        total_amount=self._require_non_negative_int(
+                            item["total_amount"], "Order total"
+                        ),
+                        currency=self._require_string(item["currency"], "Currency"),
+                        created_at=self._require_datetime(
+                            item["created_at"], "Creation time"
+                        ),
+                    )
+                )
+            return AdminOrderBrowsePage(
+                items=tuple(items), has_more=payload["has_more"]
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
             ) from error
 
     async def confirm_cash_payment(

@@ -73,6 +73,37 @@ def test_orders_menu_contains_status_lists_and_navigation() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("callback_data", "expected_handler"),
+    [
+        ("admin:orders-paid", "open_order_bucket"),
+        ("admin:orders-ready", "open_order_bucket"),
+        ("admin:orders-page:paid:10", "open_order_page"),
+        ("admin:orders-search", "request_order_number"),
+        ("admin:orders-search-cancel", "cancel_order_search"),
+    ],
+)
+def test_order_buttons_reach_real_handlers(callback_data, expected_handler) -> None:
+    async def scenario() -> None:
+        router = create_admin_router(
+            allowed_user_ids=frozenset({123}),
+            api_gateway_client=AsyncMock(),
+            media_service_client=AsyncMock(),
+            media_max_images_per_variant=8,
+            media_max_image_bytes=8 * 1024 * 1024,
+        )
+        event = SimpleNamespace(data=callback_data)
+        for handler in router.callback_query.handlers:
+            matched, _ = await handler.check(event)
+            if matched:
+                assert handler.callback.__name__ == expected_handler
+                break
+        else:
+            pytest.fail(f"No handler for {callback_data}")
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("period", ["today", "week", "month", "last-month"])
 def test_analytics_buttons_reach_period_handler(period: str) -> None:
     async def scenario() -> None:
@@ -85,9 +116,7 @@ def test_analytics_buttons_reach_period_handler(period: str) -> None:
         )
         _, keyboard = get_menu_screen("analytics")
         callbacks = {
-            button.callback_data
-            for row in keyboard.inline_keyboard
-            for button in row
+            button.callback_data for row in keyboard.inline_keyboard for button in row
         }
         callback_data = f"admin:analytics-{period}"
         assert callback_data in callbacks

@@ -26,6 +26,42 @@ def build_admin_actor() -> AdminActor:
     )
 
 
+def test_browse_orders_uses_internal_auth_and_parses_page() -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            assert request.url.path == "/internal/admin/orders/browse"
+            assert request.url.params["bucket"] == "paid"
+            assert request.url.params["offset"] == "10"
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": "00000000-0000-0000-0000-000000000040",
+                            "status": "paid",
+                            "delivery_status": "ready",
+                            "payment_method": "cash",
+                            "total_amount": 2500,
+                            "currency": "EUR",
+                            "created_at": "2030-01-01T12:00:00Z",
+                        }
+                    ],
+                    "has_more": True,
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000", transport=httpx.MockTransport(handler)
+        ) as http_client:
+            client = ApiGatewayClient(http_client, "test-internal-secret")
+            page = await client.browse_orders(bucket="paid", offset=10)
+        assert page.items[0].id == UUID("00000000-0000-0000-0000-000000000040")
+        assert page.has_more is True
+
+    asyncio.run(scenario())
+
+
 def test_create_access_code_sends_protected_request() -> None:
     async def scenario() -> None:
         received_request: httpx.Request | None = None

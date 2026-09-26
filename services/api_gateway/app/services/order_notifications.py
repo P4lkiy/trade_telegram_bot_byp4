@@ -85,8 +85,20 @@ async def enqueue_admin_order_notifications(
     if not admin_telegram_user_ids:
         raise ValueError("admin_telegram_user_ids must not be empty")
 
+    preferences = dict(
+        (
+            await session.execute(
+                select(
+                    User.telegram_user_id,
+                    User.admin_order_notifications_enabled,
+                ).where(User.telegram_user_id.in_(admin_telegram_user_ids))
+            )
+        ).all()
+    )
     notification_ids: list[UUID] = []
     for admin_telegram_user_id in sorted(admin_telegram_user_ids):
+        if not preferences.get(admin_telegram_user_id, True):
+            continue
         notification_ids.append(
             await enqueue_notification(
                 session=session,

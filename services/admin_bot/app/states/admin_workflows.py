@@ -5,6 +5,19 @@ class SearchProduct(StatesGroup):
     query = State()
 
 
+class SearchOrder(StatesGroup):
+    query = State()
+
+
+class SearchAccessCode(StatesGroup):
+    query = State()
+
+
+class CustomAnalytics(StatesGroup):
+    start_date = State()
+    end_date = State()
+
+
 class EditProduct(StatesGroup):
     title = State()
     description = State()

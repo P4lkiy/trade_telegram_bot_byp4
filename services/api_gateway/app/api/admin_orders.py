@@ -28,6 +28,7 @@ from app.services.cash_orders import (
     confirm_cash_payment,
     get_pending_review_orders,
 )
+from app.services.admin_order_browser import OrderBucket, browse_admin_orders
 from app.services.order_fulfillment import (
     AdminOrderDetails,
     AdminOrderDetailsIntegrityError,
@@ -194,6 +195,21 @@ class AdminOrderStatusHistoryResponse(BaseModel):
 
 class PendingReviewOrderListResponse(BaseModel):
     items: list[PendingReviewOrderResponse]
+
+
+class AdminOrderSummaryResponse(BaseModel):
+    id: UUID
+    status: OrderStatus
+    delivery_status: DeliveryStatus
+    payment_method: OrderPaymentMethod
+    total_amount: int
+    currency: str
+    created_at: datetime
+
+
+class AdminOrderBrowseResponse(BaseModel):
+    items: list[AdminOrderSummaryResponse]
+    has_more: bool
 
 
 def build_admin_order_response(decision: AdminOrderDecision) -> AdminOrderResponse:
@@ -402,6 +418,46 @@ async def list_pending_review_orders(
 
     return PendingReviewOrderListResponse(
         items=[build_pending_review_order_response(item) for item in details],
+    )
+
+
+@router.get("/browse", response_model=AdminOrderBrowseResponse)
+async def browse_orders_for_admin(
+    response: Response,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+    bucket: OrderBucket | None = None,
+    query: Annotated[
+        str | None, Query(pattern=r"^(?:[0-9a-fA-F]{8}|[0-9a-fA-F-]{36})$")
+    ] = None,
+    offset: Annotated[int, Query(ge=0, le=10000)] = 0,
+    limit: Annotated[int, Query(ge=1, le=20)] = 10,
+) -> AdminOrderBrowseResponse:
+    response.headers["Cache-Control"] = "no-store"
+    if bucket is None and query is None:
+        raise HTTPException(status_code=422, detail="Bucket or query is required")
+    if query is not None and len(query) == 36:
+        try:
+            UUID(query)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="Invalid order ID") from error
+
+    try:
+        page = await browse_admin_orders(
+            session=db_session, bucket=bucket, query=query, offset=offset, limit=limit
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+
+    return AdminOrderBrowseResponse(
+        items=[
+            AdminOrderSummaryResponse.model_validate(item.__dict__)
+            for item in page.items
+        ],
+        has_more=page.has_more,
     )
 
 
