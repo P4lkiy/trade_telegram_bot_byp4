@@ -23,6 +23,7 @@ from app.clients.api_gateway import (
     AnalyticsOverview,
     ApiGatewayAuthenticationError,
     ApiGatewayClient,
+    ApiGatewayConflictError,
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
     PendingReviewOrder,
@@ -43,6 +44,18 @@ from app.ui.admin_menu import MAIN_MENU_TEXT, build_main_menu
 
 ANALYTICS_TIMEZONE = ZoneInfo("Europe/Berlin")
 ORDER_PAGE_SIZE = 10
+DELIVERY_STATUS_LABELS = {
+    "pending": "Ожидает подготовки",
+    "ready": "Готов к выдаче или отправке",
+    "shipped": "Отправлен",
+    "delivered": "Получен",
+    "canceled": "Отменён",
+}
+DELIVERY_ACTION_LABELS = {
+    "ready": "📦 Подготовить заказ",
+    "shipped": "🚚 Отметить отправленным",
+    "delivered": "✅ Подтвердить получение",
+}
 ORDER_BUCKET_TITLES = {
     "awaiting-payment": "Ожидают оплату",
     "paid": "Оплачены",
@@ -297,6 +310,16 @@ def parse_order_id(value: str | None) -> UUID | None:
         return None
 
 
+def parse_delivery_callback(value: str | None, prefix: str) -> tuple[str, UUID] | None:
+    if value is None or not value.startswith(prefix):
+        return None
+    status, separator, raw_order_id = value.removeprefix(prefix).partition(":")
+    order_id = parse_order_id(raw_order_id) if separator else None
+    if status not in DELIVERY_ACTION_LABELS or order_id is None:
+        return None
+    return status, order_id
+
+
 def parse_cancel_command(value: str | None) -> tuple[UUID, str] | None:
     if value is None:
         return None
@@ -537,6 +560,11 @@ def format_order_details(order: AdminOrderDetails) -> str:
     recipient_name = order.recipient_name or "не указано"
     recipient_phone = order.recipient_phone or "не указан"
     address = order.address or "не указан"
+    tracking = (
+        f"Трек-номер: {html.quote(order.tracking_number)}\n"
+        if order.tracking_number is not None
+        else ""
+    )
     return (
         f"<b>Заказ #{order.id.hex[:8].upper()}</b>\n\n"
         f"Создан: {format_order_created_at(order.created_at)}\n"
@@ -545,7 +573,8 @@ def format_order_details(order: AdminOrderDetails) -> str:
         f"Сумма: {format_order_money(order.total_amount, html.quote(order.currency))}\n\n"
         f"<b>Доставка</b>\n"
         f"Метод: {html.quote(order.delivery_title)}\n"
-        f"Статус: {html.quote(order.delivery_status)}\n\n"
+        f"Статус: {html.quote(DELIVERY_STATUS_LABELS.get(order.delivery_status, order.delivery_status))}\n"
+        f"{tracking}\n"
         f"<b>Получатель</b>\n"
         f"Имя: {html.quote(recipient_name)}\n"
         f"Телефон: {html.quote(recipient_phone)}\n"
@@ -652,11 +681,25 @@ async def show_order_browse_page(
     )
 
 
+def next_delivery_status(delivery_kind: str, current_status: str) -> str | None:
+    if delivery_kind == "pickup":
+        return {"pending": "ready", "ready": "delivered"}.get(current_status)
+    if delivery_kind in {"courier", "postal"}:
+        return {
+            "pending": "ready",
+            "ready": "shipped",
+            "shipped": "delivered",
+        }.get(current_status)
+    return None
+
+
 def build_order_details_keyboard(
     order_id: UUID,
     *,
     order_status: str | None = None,
     payment_method: str | None = None,
+    delivery_kind: str | None = None,
+    delivery_status: str | None = None,
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = [
         [
@@ -696,6 +739,21 @@ def build_order_details_keyboard(
             ]
         )
 
+    next_status = (
+        next_delivery_status(delivery_kind, delivery_status)
+        if delivery_kind is not None and delivery_status is not None
+        else None
+    )
+    if order_status == "paid" and next_status is not None:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=DELIVERY_ACTION_LABELS[next_status],
+                    callback_data=f"ad:d:q:{next_status}:{order_id}",
+                )
+            ]
+        )
+
     rows.append(
         [
             InlineKeyboardButton(text="⬅️ К заказам", callback_data="admin:orders"),
@@ -703,6 +761,26 @@ def build_order_details_keyboard(
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_delivery_confirmation_keyboard(
+    order_id: UUID, next_status: str
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=DELIVERY_ACTION_LABELS[next_status],
+                    callback_data=f"ad:d:y:{next_status}:{order_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Назад к заказу", callback_data=f"admin:order:{order_id}"
+                )
+            ],
+        ]
+    )
 
 
 def build_order_cancel_confirmation_keyboard(order_id: UUID) -> InlineKeyboardMarkup:
@@ -752,26 +830,66 @@ async def show_order_details(
     callback: CallbackQuery,
     api_gateway_client: ApiGatewayClient,
     order_id: UUID,
+    *,
+    notice: str | None = None,
 ) -> None:
     try:
         order = await api_gateway_client.get_order_details(order_id)
     except ApiGatewayAuthenticationError:
+        if notice is not None:
+            await show_delivery_update_fallback(callback, order_id, notice)
+            return
         await callback.answer("Ошибка авторизации API", show_alert=True)
         return
     except ApiGatewayUnavailableError:
+        if notice is not None:
+            await show_delivery_update_fallback(callback, order_id, notice)
+            return
         await callback.answer("Сервис заказов временно недоступен", show_alert=True)
         return
     except ApiGatewayResponseError:
+        if notice is not None:
+            await show_delivery_update_fallback(callback, order_id, notice)
+            return
         await callback.answer("Заказ недоступен", show_alert=True)
         return
 
     await edit_admin_menu(
         callback,
-        text=format_order_details(order),
+        text=(f"<b>{html.quote(notice)}</b>\n\n" if notice is not None else "")
+        + format_order_details(order),
         reply_markup=build_order_details_keyboard(
             order.id,
             order_status=order.status,
             payment_method=order.payment_method,
+            delivery_kind=order.delivery_kind,
+            delivery_status=order.delivery_status,
+        ),
+    )
+
+
+async def show_delivery_update_fallback(
+    callback: CallbackQuery, order_id: UUID, notice: str
+) -> None:
+    await edit_admin_menu(
+        callback,
+        text=(
+            f"<b>{html.quote(notice)}</b>\n\n"
+            "Карточку сейчас не удалось обновить. Нажмите «Обновить»."
+        ),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="🔄 Обновить", callback_data=f"admin:order:{order_id}"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text="⬅️ К заказам", callback_data="admin:orders"
+                    )
+                ],
+            ]
         ),
     )
 
@@ -820,18 +938,11 @@ async def perform_order_action(
         )
         return
 
-    await callback.answer(result_text)
-    await callback.message.edit_text(
-        "<b>Заказ обновлён</b>\n\n"
-        f"{html.quote(result_text)}\n"
-        f"Статус заказа: {html.quote(order.status)}\n"
-        f"Статус оплаты: {html.quote(order.payment_status or 'не создана')}",
-        parse_mode=ParseMode.HTML,
-        reply_markup=build_order_details_keyboard(
-            order.id,
-            order_status=order.status,
-            payment_method=order.payment_method,
-        ),
+    await show_order_details(
+        callback,
+        api_gateway_client,
+        order.id,
+        notice=result_text,
     )
 
 
@@ -1256,6 +1367,81 @@ def create_admin_router(
             return
 
         await show_order_details(callback, api_gateway_client, order_id)
+
+    @router.callback_query(F.data.startswith("ad:d:q:"))
+    async def request_delivery_status_change(callback: CallbackQuery) -> None:
+        parsed = parse_delivery_callback(callback.data, "ad:d:q:")
+        if parsed is None:
+            await callback.answer("Некорректное действие", show_alert=True)
+            return
+        next_status, order_id = parsed
+
+        try:
+            order = await api_gateway_client.get_order_details(order_id)
+        except ApiGatewayAuthenticationError:
+            await callback.answer("Ошибка авторизации API", show_alert=True)
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await callback.answer("Заказ временно недоступен", show_alert=True)
+            return
+
+        if (
+            order.status != "paid"
+            or next_delivery_status(order.delivery_kind, order.delivery_status)
+            != next_status
+        ):
+            await callback.answer(
+                "Статус заказа изменился. Обновите карточку.", show_alert=True
+            )
+            return
+
+        await edit_admin_menu(
+            callback,
+            text=(
+                f"<b>Изменить статус доставки?</b>\n\n"
+                f"Заказ #{order.id.hex[:8].upper()}\n"
+                f"Новый статус: {html.quote(DELIVERY_STATUS_LABELS[next_status])}\n\n"
+                "Клиент получит уведомление об изменении статуса."
+            ),
+            reply_markup=build_delivery_confirmation_keyboard(order_id, next_status),
+        )
+
+    @router.callback_query(F.data.startswith("ad:d:y:"))
+    async def confirm_delivery_status_change(callback: CallbackQuery) -> None:
+        parsed = parse_delivery_callback(callback.data, "ad:d:y:")
+        if parsed is None or callback.from_user is None:
+            await callback.answer("Некорректное действие", show_alert=True)
+            return
+        next_status, order_id = parsed
+        try:
+            await api_gateway_client.update_order_delivery_status(
+                order_id=order_id,
+                admin=build_admin_actor(callback.from_user),
+                status=next_status,
+            )
+        except ApiGatewayAuthenticationError:
+            await callback.answer("Ошибка авторизации API", show_alert=True)
+            return
+        except ApiGatewayConflictError:
+            await show_order_details(
+                callback,
+                api_gateway_client,
+                order_id,
+                notice="Статус заказа уже изменился. Проверьте карточку.",
+            )
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await callback.answer(
+                "Не удалось изменить статус доставки", show_alert=True
+            )
+            return
+
+        await show_order_details(
+            callback,
+            api_gateway_client,
+            order_id,
+            notice=f"Статус доставки: {DELIVERY_STATUS_LABELS[next_status]}.",
+        )
 
     @router.callback_query(F.data.startswith("admin:order-action:"))
     async def apply_order_action(callback: CallbackQuery) -> None:

@@ -23,6 +23,10 @@ class ApiGatewayResponseError(ApiGatewayError):
     pass
 
 
+class ApiGatewayConflictError(ApiGatewayResponseError):
+    pass
+
+
 @dataclass(frozen=True)
 class AdminActor:
     telegram_user_id: int
@@ -119,11 +123,20 @@ class AdminOrderDetails:
     currency: str
     created_at: datetime
     delivery_title: str
+    delivery_kind: str
     delivery_status: str
+    tracking_number: str | None
     recipient_name: str | None
     recipient_phone: str | None
     address: str | None
     items: tuple[PendingReviewOrderItem, ...]
+
+
+@dataclass(frozen=True)
+class AdminDeliveryStatusUpdate:
+    order_id: UUID
+    order_status: str
+    delivery_status: str
 
 
 @dataclass(frozen=True)
@@ -1044,6 +1057,51 @@ class ApiGatewayClient:
             extra_payload={"reason": reason},
         )
 
+    async def update_order_delivery_status(
+        self,
+        order_id: UUID,
+        admin: AdminActor,
+        status: str,
+    ) -> AdminDeliveryStatusUpdate:
+        if status not in {"ready", "shipped", "delivered"}:
+            raise ValueError("Unsupported delivery status")
+
+        payload = self._build_admin_payload(admin)
+        payload["status"] = status
+        try:
+            response = await self._http_client.patch(
+                f"/internal/admin/orders/{order_id}/delivery",
+                headers=self._build_internal_headers(),
+                json=payload,
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+
+        if response.status_code == 409:
+            raise ApiGatewayConflictError("Delivery status changed")
+        self._ensure_success(response=response, expected_status_codes={200})
+
+        try:
+            result = response.json()
+            if not isinstance(result, dict):
+                raise TypeError("Delivery update must be an object")
+            updated = AdminDeliveryStatusUpdate(
+                order_id=UUID(self._require_string(result["order_id"], "Order ID")),
+                order_status=self._require_string(
+                    result["order_status"], "Order status"
+                ),
+                delivery_status=self._require_string(
+                    result["delivery_status"], "Delivery status"
+                ),
+            )
+            if updated.order_id != order_id or updated.delivery_status != status:
+                raise ValueError("Delivery update does not match the request")
+            return updated
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
     def _build_internal_headers(self) -> dict[str, str]:
         return {INTERNAL_SECRET_HEADER: self._internal_api_secret}
 
@@ -1548,8 +1606,14 @@ class ApiGatewayClient:
             delivery_title=cls._require_string(
                 raw_delivery["method_title"], "Delivery title"
             ),
+            delivery_kind=cls._require_string(
+                raw_delivery["method_kind"], "Delivery kind"
+            ),
             delivery_status=cls._require_string(
                 raw_delivery["status"], "Delivery status"
+            ),
+            tracking_number=cls._optional_string(
+                raw_delivery["tracking_number"], "Tracking number"
             ),
             recipient_name=cls._optional_string(
                 raw_delivery["recipient_name"], "Recipient name"

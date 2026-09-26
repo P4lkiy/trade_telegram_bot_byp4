@@ -11,6 +11,7 @@ from app.clients.api_gateway import (
     AdminActor,
     ApiGatewayAuthenticationError,
     ApiGatewayClient,
+    ApiGatewayConflictError,
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
 )
@@ -136,7 +137,9 @@ def test_get_order_details_requests_recipient_data_for_admin_card() -> None:
                     "created_at": "2030-01-01T12:00:00Z",
                     "delivery": {
                         "method_title": "Courier delivery",
+                        "method_kind": "courier",
                         "status": "pending",
+                        "tracking_number": None,
                         "recipient_name": "Anna Customer",
                         "recipient_phone": "+49123456789",
                         "address": "Main street 1",
@@ -166,7 +169,67 @@ def test_get_order_details_requests_recipient_data_for_admin_card() -> None:
         assert details.recipient_phone == "+49123456789"
         assert details.created_at == datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
         assert details.address == "Main street 1"
+        assert details.delivery_kind == "courier"
         assert details.items[0].quantity == 2
+
+    asyncio.run(scenario())
+
+
+def test_update_order_delivery_status_uses_internal_api_and_admin_actor() -> None:
+    async def scenario() -> None:
+        order_id = UUID("00000000-0000-0000-0000-000000000040")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == "PATCH"
+            assert request.url.path == f"/internal/admin/orders/{order_id}/delivery"
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            payload = json.loads(request.content)
+            assert payload["status"] == "ready"
+            assert payload["admin"]["telegram_user_id"] == 123
+            return httpx.Response(
+                200,
+                json={
+                    "order_id": str(order_id),
+                    "order_status": "paid",
+                    "delivery_status": "ready",
+                    "tracking_number": None,
+                    "shipped_at": None,
+                    "delivered_at": None,
+                    "updated_by_user_id": None,
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(http_client, "test-internal-secret")
+            result = await client.update_order_delivery_status(
+                order_id, build_admin_actor(), "ready"
+            )
+
+        assert result.order_id == order_id
+        assert result.delivery_status == "ready"
+
+    asyncio.run(scenario())
+
+
+def test_update_order_delivery_status_reports_conflict() -> None:
+    async def scenario() -> None:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            return httpx.Response(409)
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            client = ApiGatewayClient(http_client, "test-internal-secret")
+            with pytest.raises(ApiGatewayConflictError):
+                await client.update_order_delivery_status(
+                    UUID("00000000-0000-0000-0000-000000000040"),
+                    build_admin_actor(),
+                    "delivered",
+                )
 
     asyncio.run(scenario())
 
