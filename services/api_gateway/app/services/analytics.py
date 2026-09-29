@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from uuid import UUID
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +52,115 @@ class AnalyticsOverview:
     money: tuple[AnalyticsMoneySummary, ...]
     top_variants: tuple[AnalyticsTopVariant, ...]
     low_stock_variants: tuple[AnalyticsLowStockVariant, ...]
+
+
+@dataclass(frozen=True)
+class PaidOrderAuditRow:
+    order_id: UUID
+    created_at: datetime
+    paid_at: datetime
+    order_status: str
+    payment_method: str
+    currency: str
+    order_total_amount: int
+    paid_amount: int
+    delivery_amount: int
+    items_revenue_amount: int
+    items_cost_amount: int
+
+
+class AuditReportTooLargeError(ValueError):
+    pass
+
+
+async def get_paid_order_audit_rows(
+    session: AsyncSession,
+    *,
+    period_start: datetime,
+    period_end: datetime,
+    max_orders: int = 10_000,
+) -> tuple[PaidOrderAuditRow, ...]:
+    if (
+        period_start.tzinfo is None
+        or period_end.tzinfo is None
+        or period_start >= period_end
+    ):
+        raise ValueError("Invalid audit period")
+
+    paid = (
+        select(
+            Payment.order_id.label("order_id"),
+            Payment.currency.label("currency"),
+            func.min(Payment.succeeded_at).label("paid_at"),
+            func.max(Payment.amount).label("paid_amount"),
+        )
+        .where(
+            Payment.status == PaymentStatus.SUCCEEDED,
+            Payment.succeeded_at >= period_start,
+            Payment.succeeded_at < period_end,
+        )
+        .group_by(Payment.order_id, Payment.currency)
+        .subquery()
+    )
+    items = (
+        select(
+            OrderItem.order_id.label("order_id"),
+            func.sum(OrderItem.line_total_amount).label("revenue"),
+            func.sum(OrderItem.line_cost_amount).label("cost"),
+        )
+        .group_by(OrderItem.order_id)
+        .subquery()
+    )
+    statement = (
+        select(
+            Order.id,
+            Order.created_at,
+            paid.c.paid_at,
+            Order.status,
+            Order.payment_method,
+            paid.c.currency,
+            Order.total_amount,
+            paid.c.paid_amount,
+            Order.delivery_amount,
+            items.c.revenue,
+            items.c.cost,
+        )
+        .join(paid, paid.c.order_id == Order.id)
+        .join(items, items.c.order_id == Order.id)
+        .order_by(paid.c.paid_at, Order.id)
+        .limit(max_orders + 1)
+    )
+    rows = (await session.execute(statement)).all()
+    if len(rows) > max_orders:
+        raise AuditReportTooLargeError("Too many paid orders for one report")
+    return tuple(
+        PaidOrderAuditRow(
+            order_id=order_id,
+            created_at=created_at.astimezone(UTC),
+            paid_at=paid_at.astimezone(UTC),
+            order_status=order_status.value,
+            payment_method=payment_method.value,
+            currency=currency,
+            order_total_amount=int(order_total),
+            paid_amount=int(paid_amount),
+            delivery_amount=int(delivery_amount),
+            items_revenue_amount=int(revenue),
+            items_cost_amount=int(cost),
+        )
+        for (
+            order_id,
+            created_at,
+            paid_at,
+            order_status,
+            payment_method,
+            currency,
+            order_total,
+            paid_amount,
+            delivery_amount,
+            revenue,
+            cost,
+        ) in rows
+    )
 
 
 async def get_analytics_overview(

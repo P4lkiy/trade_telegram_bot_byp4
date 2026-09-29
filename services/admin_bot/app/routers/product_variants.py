@@ -20,10 +20,12 @@ from app.clients.api_gateway import (
     ApiGatewayClient,
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
+    CreatedProductVariant,
 )
 from app.clients.media_service import (
     MediaServiceAuthenticationError,
     MediaServiceClient,
+    MediaServiceDeleteError,
     MediaServiceUnavailableError,
     MediaServiceUploadError,
 )
@@ -482,6 +484,15 @@ def register_product_variant_handlers(
             await callback.message.edit_text("Ошибка авторизации media service.")
             return
         except (MediaServiceUnavailableError, MediaServiceUploadError):
+            for image_url in image_urls:
+                try:
+                    await media_service_client.delete_image(image_url=image_url)
+                except (
+                    MediaServiceAuthenticationError,
+                    MediaServiceUnavailableError,
+                    MediaServiceDeleteError,
+                ):
+                    pass
             await state.update_data(submitting=False)
             await callback.message.edit_text(
                 "Не удалось загрузить фотографии. Повтори подтверждение позже.",
@@ -489,17 +500,72 @@ def register_product_variant_handlers(
             )
             return
         except ApiGatewayAuthenticationError:
+            for image_url in image_urls:
+                try:
+                    await media_service_client.delete_image(image_url=image_url)
+                except (
+                    MediaServiceAuthenticationError,
+                    MediaServiceUnavailableError,
+                    MediaServiceDeleteError,
+                ):
+                    pass
             await state.update_data(submitting=False)
             await callback.message.edit_text("Ошибка авторизации API.")
             return
-        except ApiGatewayUnavailableError:
-            await state.update_data(submitting=False)
-            await callback.message.edit_text(
-                "Каталог временно недоступен. Повтори подтверждение позже.",
-                reply_markup=build_confirmation_keyboard(),
-            )
-            return
-        except (ApiGatewayResponseError, ValueError, TypeError):
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            lookup_succeeded = True
+            try:
+                existing = await api_gateway_client.get_product_variant_by_sku(
+                    str(draft["sku"])
+                )
+            except (
+                ApiGatewayAuthenticationError,
+                ApiGatewayUnavailableError,
+                ApiGatewayResponseError,
+            ):
+                existing = None
+                lookup_succeeded = False
+            if (
+                existing is not None
+                and existing.product_id == UUID(str(draft["product_id"]))
+                and existing.title == draft["title"]
+                and tuple(image.image_url for image in existing.images)
+                == tuple(image_urls)
+            ):
+                created_variant = CreatedProductVariant(
+                    id=existing.id,
+                    product_id=existing.product_id,
+                    sku=existing.sku,
+                    title=existing.title,
+                    price_amount=existing.price_amount,
+                    cost_amount=existing.cost_amount,
+                    currency=existing.currency,
+                    stock_quantity=existing.stock_quantity,
+                    image_urls=tuple(image_urls),
+                )
+            else:
+                if lookup_succeeded:
+                    referenced_urls = (
+                        {image.image_url for image in existing.images}
+                        if existing is not None
+                        else set()
+                    )
+                    for image_url in set(image_urls) - referenced_urls:
+                        try:
+                            await media_service_client.delete_image(image_url=image_url)
+                        except (
+                            MediaServiceAuthenticationError,
+                            MediaServiceUnavailableError,
+                            MediaServiceDeleteError,
+                        ):
+                            pass
+                await state.update_data(submitting=False)
+                await callback.message.edit_text(
+                    "Не удалось подтвердить создание варианта. Проверь каталог и повтори попытку.",
+                    reply_markup=build_confirmation_keyboard(),
+                )
+                return
+        except (ValueError, TypeError):
             await state.update_data(submitting=False)
             await callback.message.edit_text(
                 "Не удалось создать вариант. Проверь данные и попробуй ещё раз.",

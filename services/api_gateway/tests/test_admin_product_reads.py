@@ -30,6 +30,7 @@ client = TestClient(app)
 class FakeDbSession:
     def __init__(self) -> None:
         self.rollback = AsyncMock()
+        self.scalar = AsyncMock(return_value=PRODUCT_ID)
 
 
 def build_admin_product() -> AdminProduct:
@@ -123,6 +124,38 @@ def test_admin_product_list_requires_internal_secret() -> None:
     assert response.json() == {"detail": "Not authenticated"}
 
 
+def test_get_product_by_slug_supports_creation_reconciliation(
+    fake_admin_product_queries: tuple[FakeDbSession, AsyncMock, AsyncMock, AsyncMock],
+) -> None:
+    db_session, _, get_product, _ = fake_admin_product_queries
+
+    response = client.get(
+        "/internal/admin/products/by-slug/pod-device",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == str(PRODUCT_ID)
+    db_session.scalar.assert_awaited_once()
+    get_product.assert_awaited_once_with(db_session, PRODUCT_ID)
+
+
+def test_get_variant_by_sku_supports_creation_reconciliation(
+    fake_admin_product_queries: tuple[FakeDbSession, AsyncMock, AsyncMock, AsyncMock],
+) -> None:
+    db_session, _, _, get_variant = fake_admin_product_queries
+    db_session.scalar.return_value = VARIANT_ID
+
+    response = client.get(
+        "/internal/admin/products/variants/by-sku/POD-001",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == str(VARIANT_ID)
+    get_variant.assert_awaited_once_with(db_session, VARIANT_ID)
+
+
 def test_admin_product_list_returns_internal_data(
     fake_admin_product_queries: tuple[
         FakeDbSession,
@@ -190,6 +223,8 @@ def test_admin_product_list_returns_internal_data(
         limit=10,
         offset=5,
         recent_first=False,
+        is_active=None,
+        search=None,
     )
 
 
@@ -215,6 +250,28 @@ def test_admin_product_list_passes_recent_first_to_service(
         limit=10,
         offset=0,
         recent_first=True,
+        is_active=None,
+        search=None,
+    )
+
+
+def test_admin_product_list_filters_before_pagination(
+    fake_admin_product_queries: tuple[FakeDbSession, AsyncMock, AsyncMock, AsyncMock],
+) -> None:
+    db_session, list_products, _, _ = fake_admin_product_queries
+    response = client.get(
+        "/internal/admin/products",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        params={"is_active": "false", "search": "Book", "offset": 10},
+    )
+    assert response.status_code == 200
+    list_products.assert_awaited_once_with(
+        session=db_session,
+        limit=20,
+        offset=10,
+        recent_first=False,
+        is_active=False,
+        search="Book",
     )
 
 

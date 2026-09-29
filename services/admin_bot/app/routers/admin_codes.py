@@ -15,8 +15,10 @@ from aiogram.types import (
 from app.clients.api_gateway import (
     AccessCodePage,
     AccessCodeRecord,
+    AdminActor,
     ApiGatewayAuthenticationError,
     ApiGatewayClient,
+    ApiGatewayConflictError,
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
 )
@@ -36,6 +38,20 @@ def back_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🏠 Главное меню", callback_data="admin:main")],
         ]
     )
+
+
+def code_record_keyboard(record: AccessCodeRecord) -> InlineKeyboardMarkup:
+    rows = []
+    if record.status == "active":
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🚫 Отозвать код", callback_data=f"ad:c:r:{record.id}"
+                )
+            ]
+        )
+    rows.extend(back_keyboard().inline_keyboard)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def codes_menu_keyboard() -> InlineKeyboardMarkup:
@@ -182,16 +198,90 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
             await callback.message.edit_text(
                 format_code_record(record),
                 parse_mode=ParseMode.HTML,
+                reply_markup=code_record_keyboard(record),
+            )
+
+    @router.callback_query(F.data.startswith("ad:c:r:"))
+    async def request_code_revocation(callback: CallbackQuery) -> None:
+        try:
+            code_id = UUID((callback.data or "").removeprefix("ad:c:r:"))
+        except ValueError:
+            await callback.answer("Некорректный код", show_alert=True)
+            return
+        try:
+            record = await api_client.find_access_code(str(code_id))
+        except (
+            ApiGatewayAuthenticationError,
+            ApiGatewayUnavailableError,
+            ApiGatewayResponseError,
+        ):
+            await callback.answer("Код недоступен", show_alert=True)
+            return
+        if record is None or record.status != "active":
+            await callback.answer("Код уже использован или отозван", show_alert=True)
+            return
+        await callback.answer()
+        if callback.message is not None:
+            await callback.message.edit_text(
+                f"<b>Отозвать код #{code_id.hex[:8].upper()}?</b>\n"
+                "После отзыва им нельзя будет открыть магазин. Доступ уже активированных клиентов не меняется.",
+                parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
                     inline_keyboard=[
                         [
                             InlineKeyboardButton(
-                                text="⬅️ К истории", callback_data="admin:codes-history"
+                                text="🚫 Подтвердить отзыв",
+                                callback_data=f"ad:c:yes:{code_id}",
                             )
                         ],
-                        *back_keyboard().inline_keyboard,
+                        [
+                            InlineKeyboardButton(
+                                text="⬅️ Назад",
+                                callback_data=f"admin:codes:open:{code_id}",
+                            )
+                        ],
                     ]
                 ),
+            )
+
+    @router.callback_query(F.data.startswith("ad:c:yes:"))
+    async def confirm_code_revocation(callback: CallbackQuery) -> None:
+        if callback.from_user is None:
+            return
+        try:
+            code_id = UUID((callback.data or "").removeprefix("ad:c:yes:"))
+        except ValueError:
+            await callback.answer("Некорректный код", show_alert=True)
+            return
+        admin = callback.from_user
+        try:
+            record = await api_client.revoke_access_code(
+                code_id,
+                admin=AdminActor(
+                    telegram_user_id=admin.id,
+                    telegram_username=admin.username,
+                    first_name=admin.first_name,
+                    last_name=admin.last_name,
+                    language_code=admin.language_code,
+                ),
+            )
+        except ApiGatewayConflictError:
+            await callback.answer(
+                "Код уже активирован; отзыв невозможен", show_alert=True
+            )
+            return
+        except ApiGatewayAuthenticationError:
+            await callback.answer("Ошибка авторизации API", show_alert=True)
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await callback.answer("Не удалось отозвать код", show_alert=True)
+            return
+        await callback.answer("Код отозван")
+        if callback.message is not None:
+            await callback.message.edit_text(
+                format_code_record(record),
+                parse_mode=ParseMode.HTML,
+                reply_markup=code_record_keyboard(record),
             )
 
     @router.callback_query(F.data == "admin:codes-search")
@@ -251,5 +341,5 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
         await message.answer(
             format_code_record(record),
             parse_mode=ParseMode.HTML,
-            reply_markup=back_keyboard(),
+            reply_markup=code_record_keyboard(record),
         )

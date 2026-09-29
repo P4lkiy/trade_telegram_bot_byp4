@@ -16,10 +16,12 @@ from app.clients.api_gateway import (
     ApiGatewayClient,
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
+    CreatedProduct,
 )
 from app.clients.media_service import (
     MediaServiceAuthenticationError,
     MediaServiceClient,
+    MediaServiceDeleteError,
     MediaServiceUnavailableError,
     MediaServiceUploadError,
 )
@@ -74,6 +76,8 @@ def build_product_preview(draft: dict[str, object]) -> str:
 
     description = draft.get("description")
     description_text = "не указано" if description is None else str(description)
+    if len(description_text) > 1_500:
+        description_text = description_text[:1_500] + "…"
     return (
         "<b>Проверь товар</b>\n\n"
         f"Название: {html.quote(str(draft['title']))}\n"
@@ -307,6 +311,15 @@ def register_product_creation_handlers(
             await callback.message.edit_text("Ошибка авторизации media service.")
             return
         except (MediaServiceUnavailableError, MediaServiceUploadError):
+            for image_url in image_urls:
+                try:
+                    await media_service_client.delete_image(image_url=image_url)
+                except (
+                    MediaServiceAuthenticationError,
+                    MediaServiceUnavailableError,
+                    MediaServiceDeleteError,
+                ):
+                    pass
             await state.update_data(submitting=False)
             await callback.message.edit_text(
                 "Не удалось загрузить фотографии. Повтори подтверждение позже.",
@@ -314,17 +327,67 @@ def register_product_creation_handlers(
             )
             return
         except ApiGatewayAuthenticationError:
+            for image_url in image_urls:
+                try:
+                    await media_service_client.delete_image(image_url=image_url)
+                except (
+                    MediaServiceAuthenticationError,
+                    MediaServiceUnavailableError,
+                    MediaServiceDeleteError,
+                ):
+                    pass
             await state.update_data(submitting=False)
             await callback.message.edit_text("Ошибка авторизации API.")
             return
-        except ApiGatewayUnavailableError:
-            await state.update_data(submitting=False)
-            await callback.message.edit_text(
-                "Каталог временно недоступен. Повтори подтверждение позже.",
-                reply_markup=build_product_confirmation_keyboard(),
-            )
-            return
-        except (ApiGatewayResponseError, ValueError, TypeError):
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            lookup_succeeded = True
+            try:
+                existing = await api_gateway_client.get_product_by_slug(
+                    str(draft["slug"])
+                )
+            except (
+                ApiGatewayAuthenticationError,
+                ApiGatewayUnavailableError,
+                ApiGatewayResponseError,
+            ):
+                existing = None
+                lookup_succeeded = False
+            if (
+                existing is not None
+                and existing.title == draft["title"]
+                and existing.description == draft["description"]
+                and tuple(image.image_url for image in existing.images)
+                == tuple(image_urls)
+            ):
+                created_product = CreatedProduct(
+                    id=existing.id,
+                    slug=existing.slug,
+                    title=existing.title,
+                    image_urls=tuple(image_urls),
+                )
+            else:
+                if lookup_succeeded:
+                    referenced_urls = (
+                        {image.image_url for image in existing.images}
+                        if existing is not None
+                        else set()
+                    )
+                    for image_url in set(image_urls) - referenced_urls:
+                        try:
+                            await media_service_client.delete_image(image_url=image_url)
+                        except (
+                            MediaServiceAuthenticationError,
+                            MediaServiceUnavailableError,
+                            MediaServiceDeleteError,
+                        ):
+                            pass
+                await state.update_data(submitting=False)
+                await callback.message.edit_text(
+                    "Не удалось подтвердить создание товара. Проверь каталог и повтори попытку.",
+                    reply_markup=build_product_confirmation_keyboard(),
+                )
+                return
+        except (ValueError, TypeError):
             await state.update_data(submitting=False)
             await callback.message.edit_text(
                 "Не удалось создать товар. Проверь данные и попробуй ещё раз.",

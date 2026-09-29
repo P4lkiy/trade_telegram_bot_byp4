@@ -29,6 +29,10 @@ def test_outbox_claim_retry_and_delivery_lifecycle() -> None:
         try:
             async with pool.acquire() as connection:
                 await connection.execute(
+                    "CREATE TEMP TABLE notification_outbox "
+                    "(LIKE public.notification_outbox INCLUDING ALL)"
+                )
+                await connection.execute(
                     """
                     INSERT INTO notification_outbox (
                         id,

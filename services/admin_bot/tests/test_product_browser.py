@@ -1,4 +1,5 @@
-from uuid import UUID
+from dataclasses import replace
+from uuid import UUID, uuid4
 
 from app.clients.api_gateway import (
     AdminProductDetails,
@@ -12,6 +13,7 @@ from app.routers.product_browser import (
     build_products_keyboard,
     format_product_details,
 )
+from app.routers.product_image_management import manager_keyboard
 from app.routers.product_variant_management import (
     build_photo_manager_keyboard,
     build_variant_cancel_keyboard,
@@ -135,4 +137,42 @@ def test_photo_manager_uses_short_callbacks() -> None:
     assert f"admin:v:g:{variant.id}" in callbacks
     assert f"admin:i:r:{variant.images[0].id}" in callbacks
     assert f"admin:i:m:{variant.images[0].id}" in callbacks
+    assert all(len(callback.encode("utf-8")) <= 64 for callback in callbacks)
+
+
+def test_product_card_paginates_variants_and_limits_description() -> None:
+    product = build_product()
+    variants = tuple(replace(product.variants[0], id=uuid4()) for _ in range(25))
+    product = replace(product, description="a" * 5_000, variants=variants)
+
+    first = build_product_details_keyboard(product)
+    second = build_product_details_keyboard(product, variant_offset=10)
+    callbacks = [
+        button.callback_data for row in first.inline_keyboard for button in row
+    ]
+
+    assert f"admin:p:v:10:{product.id}" in callbacks
+    assert sum(value.startswith("admin:v:o:") for value in callbacks) == 10
+    assert (
+        sum(
+            button.callback_data.startswith("admin:v:o:")
+            for row in second.inline_keyboard
+            for button in row
+        )
+        == 10
+    )
+    assert len(format_product_details(product)) < 4_096
+
+
+def test_product_image_manager_has_add_and_replace_actions() -> None:
+    product = build_product()
+    callbacks = [
+        button.callback_data
+        for row in manager_keyboard(product, max_images=10).inline_keyboard
+        for button in row
+    ]
+
+    assert f"ad:p:add:{product.id}" in callbacks
+    assert f"ad:p:rep:{product.images[0].id}" in callbacks
+    assert f"ad:p:del:{product.images[0].id}" not in callbacks
     assert all(len(callback.encode("utf-8")) <= 64 for callback in callbacks)

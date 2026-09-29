@@ -51,6 +51,7 @@ async def list_admin_delivery_methods(
     session: AsyncSession,
     limit: int,
     offset: int,
+    is_active: bool | None = None,
 ) -> tuple[DeliveryMethod, ...]:
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
@@ -58,9 +59,11 @@ async def list_admin_delivery_methods(
     if offset < 0:
         raise ValueError("offset must not be negative")
 
+    statement = select(DeliveryMethod)
+    if is_active is not None:
+        statement = statement.where(DeliveryMethod.is_active.is_(is_active))
     statement = (
-        select(DeliveryMethod)
-        .order_by(
+        statement.order_by(
             DeliveryMethod.sort_order,
             DeliveryMethod.title,
             DeliveryMethod.id,

@@ -25,6 +25,10 @@ def test_deliver_notification_sends_message_and_marks_outbox_delivered() -> None
         try:
             async with pool.acquire() as connection:
                 await connection.execute(
+                    "CREATE TEMP TABLE notification_outbox "
+                    "(LIKE public.notification_outbox INCLUDING ALL)"
+                )
+                await connection.execute(
                     """
                     INSERT INTO notification_outbox (
                         id,

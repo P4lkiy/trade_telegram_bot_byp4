@@ -1,13 +1,15 @@
 import re
 from datetime import UTC, date, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from aiogram import F, Router, html
-from aiogram.enums import ParseMode
+from aiogram.enums import ChatType, ParseMode
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -35,11 +37,12 @@ from app.routers.admin_settings import register_admin_settings_handlers
 from app.routers.delivery_methods import register_delivery_method_handlers
 from app.routers.product_browser import register_product_browser_handlers
 from app.routers.product_creation import register_product_creation_handlers
+from app.routers.product_image_management import register_product_image_handlers
 from app.routers.product_variant_management import (
     register_product_variant_management_handlers,
 )
 from app.routers.product_variants import register_product_variant_handlers
-from app.states.admin_workflows import CustomAnalytics, SearchOrder
+from app.states.admin_workflows import CustomAnalytics, EditTrackingNumber, SearchOrder
 from app.ui.admin_menu import MAIN_MENU_TEXT, build_main_menu
 
 ANALYTICS_TIMEZONE = ZoneInfo("Europe/Berlin")
@@ -117,6 +120,8 @@ MENU_SCREENS: dict[str, tuple[str, tuple[tuple[str, str], ...], str]] = {
             ("📈 Текущий месяц", "analytics-month"),
             ("📉 Прошлый месяц", "analytics-last-month"),
             ("🗓️ Свой период", "analytics-custom"),
+            ("📄 Отчёт: текущий месяц", "analytics-export-current"),
+            ("📄 Отчёт: прошлый месяц", "analytics-export-previous"),
         ),
         "main",
     ),
@@ -190,13 +195,15 @@ def build_access_code_duration_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def build_access_code_confirmation_keyboard(days: int) -> InlineKeyboardMarkup:
+def build_access_code_confirmation_keyboard(
+    days: int, request_id: UUID
+) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="✅ Создать код",
-                    callback_data=f"admin:codes:confirm:{days}",
+                    callback_data=f"admin:codes:confirm:{days}:{request_id}",
                 )
             ],
             [
@@ -256,16 +263,21 @@ async def issue_access_code_from_callback(
     callback: CallbackQuery,
     api_gateway_client: ApiGatewayClient,
     expires_in_days: int,
+    request_id: UUID,
 ) -> None:
     admin_user = callback.from_user
     if admin_user is None or callback.message is None:
         return
 
-    await callback.answer()
+    try:
+        await callback.answer()
+    except TelegramAPIError:
+        pass
     try:
         issued_code = await api_gateway_client.create_access_code(
             admin=build_admin_actor(admin_user),
             expires_in_days=expires_in_days,
+            request_id=request_id,
         )
     except ApiGatewayAuthenticationError:
         await callback.message.edit_text(
@@ -754,6 +766,19 @@ def build_order_details_keyboard(
             ]
         )
 
+    if delivery_kind in {"courier", "postal"} and delivery_status in {
+        "shipped",
+        "delivered",
+    }:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🏷 Трек-номер",
+                    callback_data=f"ad:d:t:{order_id}",
+                )
+            ]
+        )
+
     rows.append(
         [
             InlineKeyboardButton(text="⬅️ К заказам", callback_data="admin:orders"),
@@ -1228,6 +1253,49 @@ def create_admin_router(
         period = (callback.data or "").removeprefix("admin:analytics-")
         await show_analytics_overview(callback, api_gateway_client, period)
 
+    @router.callback_query(
+        F.data.in_(
+            {"admin:analytics-export-current", "admin:analytics-export-previous"}
+        )
+    )
+    async def export_monthly_audit(callback: CallbackQuery) -> None:
+        if callback.message is None or callback.message.chat.type != ChatType.PRIVATE:
+            await callback.answer(
+                "Отчёт доступен только в личном чате", show_alert=True
+            )
+            return
+        local_now = datetime.now(ANALYTICS_TIMEZONE)
+        selected = (
+            local_now
+            if callback.data == "admin:analytics-export-current"
+            else local_now.replace(day=1) - timedelta(days=1)
+        )
+        try:
+            document = await api_gateway_client.download_monthly_audit(
+                year=selected.year, month=selected.month
+            )
+        except ApiGatewayAuthenticationError:
+            await callback.answer("Ошибка авторизации API", show_alert=True)
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await callback.answer("Не удалось получить отчёт", show_alert=True)
+            return
+        try:
+            await callback.message.answer_document(
+                BufferedInputFile(
+                    document,
+                    filename=f"monthly-audit-{selected.year:04d}-{selected.month:02d}.csv",
+                ),
+                caption=(
+                    f"Оплаченные заказы за {selected.month:02d}.{selected.year}. "
+                    "Суммы указаны в минимальных единицах валюты."
+                ),
+            )
+        except TelegramAPIError:
+            await callback.answer("Не удалось отправить файл", show_alert=True)
+            return
+        await callback.answer("Отчёт отправлен")
+
     @router.callback_query(F.data == "admin:analytics-custom")
     async def request_analytics_start(
         callback: CallbackQuery, state: FSMContext
@@ -1338,22 +1406,33 @@ def create_admin_router(
         await edit_admin_menu(
             callback,
             text=(f"<b>Подтвердите создание кода</b>\nСрок действия: {raw_days} дн."),
-            reply_markup=build_access_code_confirmation_keyboard(int(raw_days)),
+            reply_markup=build_access_code_confirmation_keyboard(
+                int(raw_days), uuid4()
+            ),
         )
 
     @router.callback_query(F.data.startswith("admin:codes:confirm:"))
     async def confirm_access_code(callback: CallbackQuery) -> None:
-        raw_days = (
+        raw_request = (
             callback.data.removeprefix("admin:codes:confirm:") if callback.data else ""
         )
+        raw_days, separator, raw_request_id = raw_request.partition(":")
         if raw_days not in {"1", "7", "30"}:
             await callback.answer("Некорректный срок", show_alert=True)
+            return
+        try:
+            request_id = UUID(raw_request_id) if separator else None
+        except ValueError:
+            request_id = None
+        if request_id is None:
+            await callback.answer("Некорректный запрос", show_alert=True)
             return
 
         await issue_access_code_from_callback(
             callback,
             api_gateway_client,
             expires_in_days=int(raw_days),
+            request_id=request_id,
         )
 
     @router.callback_query(F.data.regexp(r"^admin:order:[0-9a-f-]{36}$"))
@@ -1443,6 +1522,129 @@ def create_admin_router(
             notice=f"Статус доставки: {DELIVERY_STATUS_LABELS[next_status]}.",
         )
 
+    @router.callback_query(F.data.startswith("ad:d:t:"))
+    async def request_tracking_number(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        order_id = parse_order_id((callback.data or "").removeprefix("ad:d:t:"))
+        if order_id is None:
+            await callback.answer("Некорректный заказ", show_alert=True)
+            return
+        try:
+            order = await api_gateway_client.get_order_details(order_id)
+        except ApiGatewayAuthenticationError:
+            await callback.answer("Ошибка авторизации API", show_alert=True)
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await callback.answer("Заказ временно недоступен", show_alert=True)
+            return
+        if order.delivery_kind not in {
+            "courier",
+            "postal",
+        } or order.delivery_status not in {"shipped", "delivered"}:
+            await callback.answer("Трек-номер сейчас недоступен", show_alert=True)
+            return
+        await state.clear()
+        await state.update_data(order_id=str(order_id))
+        await state.set_state(EditTrackingNumber.value)
+        await edit_admin_menu(
+            callback,
+            text="<b>Трек-номер</b>\nОтправьте номер отправления (до 128 символов).",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="✖️ Отменить", callback_data="ad:d:tc")]
+                ]
+            ),
+        )
+
+    @router.callback_query(EditTrackingNumber.value, F.data == "ad:d:tc")
+    async def cancel_tracking_number(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        data = await state.get_data()
+        await state.clear()
+        order_id = parse_order_id(data.get("order_id"))
+        if order_id is None:
+            await callback.answer("Сценарий отменён")
+            return
+        await show_order_details(callback, api_gateway_client, order_id)
+
+    @router.message(EditTrackingNumber.value, F.text)
+    async def save_tracking_number(message: Message, state: FSMContext) -> None:
+        tracking_number = (message.text or "").strip()
+        if not 1 <= len(tracking_number) <= 128 or any(
+            ord(character) < 32 for character in tracking_number
+        ):
+            await message.answer(
+                "Введите трек-номер от 1 до 128 символов без переносов строк."
+            )
+            return
+        data = await state.get_data()
+        order_id = parse_order_id(data.get("order_id"))
+        if order_id is None or message.from_user is None:
+            await state.clear()
+            await message.answer("Сценарий истёк. Откройте заказ заново.")
+            return
+        try:
+            current = await api_gateway_client.get_order_details(order_id)
+            if current.delivery_kind not in {
+                "courier",
+                "postal",
+            } or current.delivery_status not in {"shipped", "delivered"}:
+                await state.clear()
+                await message.answer(
+                    "Статус доставки изменился. Откройте заказ заново."
+                )
+                return
+            await api_gateway_client.update_order_delivery_status(
+                order_id=order_id,
+                admin=build_admin_actor(message.from_user),
+                status=current.delivery_status,
+                tracking_number=tracking_number,
+            )
+        except ApiGatewayAuthenticationError:
+            await message.answer("Ошибка авторизации API")
+            return
+        except ApiGatewayConflictError:
+            await message.answer("Заказ изменился. Откройте его заново.")
+            return
+        except (ApiGatewayUnavailableError, ApiGatewayResponseError):
+            await message.answer("Не удалось сохранить трек-номер. Повторите ввод.")
+            return
+        await state.clear()
+        try:
+            updated = await api_gateway_client.get_order_details(order_id)
+        except (
+            ApiGatewayAuthenticationError,
+            ApiGatewayUnavailableError,
+            ApiGatewayResponseError,
+        ):
+            await message.answer(
+                "Трек-номер сохранён. Карточка сейчас недоступна.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text="🔄 Открыть заказ",
+                                callback_data=f"admin:order:{order_id}",
+                            )
+                        ]
+                    ]
+                ),
+            )
+            return
+        await message.answer(
+            "<b>Трек-номер сохранён</b>\n\n" + format_order_details(updated),
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_order_details_keyboard(
+                updated.id,
+                order_status=updated.status,
+                payment_method=updated.payment_method,
+                delivery_kind=updated.delivery_kind,
+                delivery_status=updated.delivery_status,
+            ),
+        )
+
     @router.callback_query(F.data.startswith("admin:order-action:"))
     async def apply_order_action(callback: CallbackQuery) -> None:
         raw_parts = (callback.data or "").split(":")
@@ -1503,6 +1705,13 @@ def create_admin_router(
         router=router,
         api_gateway_client=api_gateway_client,
     )
+    register_product_image_handlers(
+        router=router,
+        api_gateway_client=api_gateway_client,
+        media_service_client=media_service_client,
+        max_image_bytes=media_max_image_bytes,
+        max_images=media_max_images_per_variant,
+    )
     register_product_variant_management_handlers(
         router=router,
         api_gateway_client=api_gateway_client,
@@ -1528,9 +1737,10 @@ def create_admin_router(
 
     @router.message(Command("code"))
     async def create_access_code(message: Message) -> None:
-        await handle_create_access_code(
-            message=message,
-            api_gateway_client=api_gateway_client,
+        await message.answer(
+            "<b>Создать код доступа</b>\nВыберите срок действия.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_access_code_duration_keyboard(),
         )
 
     @router.message(Command("new_orders"))

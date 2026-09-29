@@ -203,6 +203,8 @@ async def list_admin_products(
     limit: int,
     offset: int,
     recent_first: bool = False,
+    is_active: bool | None = None,
+    search: str | None = None,
 ) -> tuple[AdminProduct, ...]:
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
@@ -211,6 +213,11 @@ async def list_admin_products(
         raise ValueError("offset must not be negative")
 
     statement = select(Product)
+    if is_active is not None:
+        statement = statement.where(Product.is_active.is_(is_active))
+    if search:
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        statement = statement.where(Product.title.ilike(f"%{escaped}%", escape="\\"))
     if recent_first:
         statement = statement.order_by(Product.created_at.desc(), Product.id.desc())
     else:
@@ -527,6 +534,101 @@ class ProductVariantStockQuantityError(ValueError):
 
 class ProductVariantImageMinimumCountError(ValueError):
     pass
+
+
+class ProductImageMinimumCountError(ValueError):
+    pass
+
+
+async def add_product_image(
+    session: AsyncSession, product_id: UUID, image_data: NewProductImage
+) -> ProductImage | None:
+    product = await session.get(Product, product_id)
+    if product is None:
+        return None
+    image = ProductImage(
+        product_id=product.id,
+        image_url=image_data.image_url,
+        sort_order=image_data.sort_order,
+    )
+    session.add(image)
+    await session.flush()
+    return image
+
+
+async def replace_product_image(
+    session: AsyncSession, image_id: UUID, image_url: str
+) -> ProductImage | None:
+    image = (
+        await session.scalars(
+            select(ProductImage)
+            .where(ProductImage.id == image_id, ProductImage.product_id.is_not(None))
+            .with_for_update()
+        )
+    ).one_or_none()
+    if image is None:
+        return None
+    image.image_url = image_url
+    await session.flush()
+    return image
+
+
+async def move_product_image(
+    session: AsyncSession, image_id: UUID, target_position: int
+) -> ProductImage | None:
+    image = (
+        await session.scalars(
+            select(ProductImage)
+            .where(ProductImage.id == image_id, ProductImage.product_id.is_not(None))
+            .with_for_update()
+        )
+    ).one_or_none()
+    if image is None:
+        return None
+    images = list(
+        (
+            await session.scalars(
+                select(ProductImage)
+                .where(ProductImage.product_id == image.product_id)
+                .order_by(
+                    ProductImage.sort_order, ProductImage.created_at, ProductImage.id
+                )
+                .with_for_update()
+            )
+        ).all()
+    )
+    images.remove(image)
+    images.insert(min(target_position, len(images)), image)
+    for position, item in enumerate(images):
+        item.sort_order = position
+    await session.flush()
+    return image
+
+
+async def delete_product_image(
+    session: AsyncSession, image_id: UUID
+) -> ProductImage | None:
+    image = (
+        await session.scalars(
+            select(ProductImage)
+            .where(ProductImage.id == image_id, ProductImage.product_id.is_not(None))
+            .with_for_update()
+        )
+    ).one_or_none()
+    if image is None:
+        return None
+    images = (
+        await session.scalars(
+            select(ProductImage)
+            .where(ProductImage.product_id == image.product_id)
+            .with_for_update()
+        )
+    ).all()
+    if len(images) <= 1:
+        raise ProductImageMinimumCountError("a product must retain an image")
+    await session.delete(image)
+    await session.flush()
+    return image
 
 
 async def add_product_variant_image(

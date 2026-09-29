@@ -92,6 +92,7 @@ def test_create_access_code_sends_protected_request() -> None:
             issued_code = await client.create_access_code(
                 admin=build_admin_actor(),
                 expires_in_days=7,
+                request_id=UUID("00000000-0000-0000-0000-000000000001"),
             )
 
         assert issued_code.id == UUID("00000000-0000-0000-0000-000000000001")
@@ -116,6 +117,7 @@ def test_create_access_code_sends_protected_request() -> None:
                 "language_code": "ru",
             },
             "expires_in_days": 7,
+            "request_id": "00000000-0000-0000-0000-000000000001",
         }
 
     asyncio.run(scenario())
@@ -230,6 +232,128 @@ def test_update_order_delivery_status_reports_conflict() -> None:
                     build_admin_actor(),
                     "delivered",
                 )
+
+    asyncio.run(scenario())
+
+
+def test_update_order_delivery_status_sends_tracking_number() -> None:
+    async def scenario() -> None:
+        order_id = UUID("00000000-0000-0000-0000-000000000040")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            assert payload["status"] == "shipped"
+            assert payload["tracking_number"] == "TRACK-123"
+            return httpx.Response(
+                200,
+                json={
+                    "order_id": str(order_id),
+                    "order_status": "paid",
+                    "delivery_status": "shipped",
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000", transport=httpx.MockTransport(handler)
+        ) as http_client:
+            client = ApiGatewayClient(http_client, "test-internal-secret")
+            result = await client.update_order_delivery_status(
+                order_id, build_admin_actor(), "shipped", tracking_number="TRACK-123"
+            )
+        assert result.delivery_status == "shipped"
+
+    asyncio.run(scenario())
+
+
+def test_revoke_access_code_sends_actor_and_parses_result() -> None:
+    async def scenario() -> None:
+        code_id = UUID("00000000-0000-0000-0000-000000000002")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == "POST"
+            assert request.url.path == f"/internal/admin/access-codes/{code_id}/revoke"
+            assert json.loads(request.content)["admin"]["telegram_user_id"] == 123
+            return httpx.Response(
+                200,
+                json={
+                    "id": str(code_id),
+                    "status": "revoked",
+                    "created_at": "2030-01-01T00:00:00Z",
+                    "expires_at": "2030-01-08T00:00:00Z",
+                    "redeemed_at": None,
+                    "revoked_at": "2030-01-02T00:00:00Z",
+                    "redeemed_by_telegram_user_id": None,
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000", transport=httpx.MockTransport(handler)
+        ) as http_client:
+            client = ApiGatewayClient(http_client, "test-internal-secret")
+            record = await client.revoke_access_code(code_id, build_admin_actor())
+        assert record.id == code_id
+        assert record.status == "revoked"
+
+    asyncio.run(scenario())
+
+
+def test_delivery_method_archive_and_restore_requests() -> None:
+    async def scenario() -> None:
+        method_id = UUID("00000000-0000-0000-0000-000000000080")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == f"/internal/admin/delivery-methods/{method_id}"
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            assert request.method == "PATCH"
+            assert json.loads(request.content) == {"is_active": True}
+            return httpx.Response(
+                200,
+                json={
+                    "id": str(method_id),
+                    "code": "pickup-store",
+                    "kind": "pickup",
+                    "title": "Store pickup",
+                    "description": None,
+                    "price_amount": 0,
+                    "currency": "EUR",
+                    "is_active": True,
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000", transport=httpx.MockTransport(handler)
+        ) as http_client:
+            client = ApiGatewayClient(http_client, "test-internal-secret")
+            await client.archive_delivery_method(method_id)
+            restored = await client.update_delivery_method(
+                method_id, {"is_active": True}
+            )
+        assert restored.is_active is True
+
+    asyncio.run(scenario())
+
+
+def test_monthly_audit_download_uses_internal_auth() -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/internal/admin/analytics/monthly-audit.csv"
+            assert request.url.params["year"] == "2030"
+            assert request.url.params["month"] == "3"
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/csv; charset=utf-8"},
+                content=b"order_id,paid_amount_minor\r\n123,2500\r\n",
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000", transport=httpx.MockTransport(handler)
+        ) as http_client:
+            client = ApiGatewayClient(http_client, "test-internal-secret")
+            report = await client.download_monthly_audit(year=2030, month=3)
+        assert b"123,2500" in report
 
     asyncio.run(scenario())
 
@@ -462,6 +586,71 @@ def test_product_management_requests_use_protected_api() -> None:
     asyncio.run(scenario())
 
 
+def test_product_lookup_by_slug_and_image_mutations() -> None:
+    async def scenario() -> None:
+        product_id = UUID("00000000-0000-0000-0000-000000000010")
+        image_id = UUID("00000000-0000-0000-0000-000000000011")
+        image_payload = {
+            "id": str(image_id),
+            "image_url": "https://images.example/new.webp",
+            "sort_order": 0,
+        }
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            if request.url.path == "/internal/admin/products/by-slug/missing":
+                return httpx.Response(404)
+            if request.url.path == "/internal/admin/products/by-slug/the-great-gatsby":
+                return httpx.Response(200, json=build_admin_product_details_payload())
+            if request.url.path == f"/internal/admin/products/{product_id}/images":
+                assert request.method == "POST"
+                return httpx.Response(201, json=image_payload)
+            if (
+                request.url.path
+                == f"/internal/admin/products/product-images/{image_id}"
+            ):
+                if request.method == "DELETE":
+                    return httpx.Response(204)
+                assert request.method == "PATCH"
+                return httpx.Response(200, json=image_payload)
+            if (
+                request.url.path
+                == f"/internal/admin/products/product-images/{image_id}/move"
+            ):
+                assert request.method == "POST"
+                return httpx.Response(200, json=image_payload)
+            raise AssertionError(
+                f"Unexpected request: {request.method} {request.url.path}"
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000", transport=httpx.MockTransport(handler)
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client, internal_api_secret="test-internal-secret"
+            )
+            assert await client.get_product_by_slug("missing") is None
+            assert (
+                await client.get_product_by_slug("the-great-gatsby")
+            ).id == product_id
+            assert (
+                await client.add_product_image(
+                    product_id, image_url=image_payload["image_url"], sort_order=0
+                )
+            ).id == image_id
+            assert (
+                await client.replace_product_image(
+                    image_id, image_url=image_payload["image_url"]
+                )
+            ).id == image_id
+            assert (
+                await client.move_product_image(image_id, position=0)
+            ).id == image_id
+            await client.delete_product_image(image_id)
+
+    asyncio.run(scenario())
+
+
 def test_product_variant_management_requests_use_protected_api() -> None:
     async def scenario() -> None:
         variant_id = UUID("00000000-0000-0000-0000-000000000012")
@@ -510,6 +699,30 @@ def test_product_variant_management_requests_use_protected_api() -> None:
         assert variant.product_id == UUID("00000000-0000-0000-0000-000000000010")
         assert variant.cost_amount == 900
         assert variant.reserved_quantity == 1
+
+    asyncio.run(scenario())
+
+
+def test_get_product_variant_by_sku_returns_none_or_variant() -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[INTERNAL_SECRET_HEADER] == "test-internal-secret"
+            if request.url.path.endswith("/missing"):
+                return httpx.Response(404)
+            return httpx.Response(
+                200, json=build_admin_product_details_payload()["variants"][0]
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://api.local:8000", transport=httpx.MockTransport(handler)
+        ) as http_client:
+            client = ApiGatewayClient(
+                http_client=http_client, internal_api_secret="test-internal-secret"
+            )
+            assert await client.get_product_variant_by_sku("missing") is None
+            variant = await client.get_product_variant_by_sku("GATSBY-HC")
+            assert variant is not None
+            assert variant.sku == "GATSBY-HC"
 
     asyncio.run(scenario())
 

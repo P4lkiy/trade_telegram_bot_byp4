@@ -22,10 +22,16 @@ from app.states.admin_workflows import EditProduct, SearchProduct
 
 MAX_PRODUCT_TITLE_LENGTH = 256
 MAX_PRODUCT_DESCRIPTION_LENGTH = 5_000
+PRODUCT_PAGE_SIZE = 10
+VARIANT_PAGE_SIZE = 10
 
 
 def build_products_keyboard(
     products: tuple[AdminProductSummary, ...],
+    *,
+    page_kind: str | None = None,
+    offset: int = 0,
+    has_more: bool = False,
 ) -> InlineKeyboardMarkup:
     rows = [
         [
@@ -36,6 +42,24 @@ def build_products_keyboard(
         ]
         for product in products
     ]
+    if page_kind is not None:
+        navigation = []
+        if offset:
+            navigation.append(
+                InlineKeyboardButton(
+                    text="⬅️ Назад",
+                    callback_data=f"admin:p:page:{page_kind}:{offset - PRODUCT_PAGE_SIZE}",
+                )
+            )
+        if has_more:
+            navigation.append(
+                InlineKeyboardButton(
+                    text="Далее ➡️",
+                    callback_data=f"admin:p:page:{page_kind}:{offset + PRODUCT_PAGE_SIZE}",
+                )
+            )
+        if navigation:
+            rows.append(navigation)
     rows.append(
         [
             InlineKeyboardButton(text="⬅️ К товарам", callback_data="admin:products"),
@@ -47,6 +71,8 @@ def build_products_keyboard(
 
 def build_product_details_keyboard(
     product: AdminProductDetails,
+    *,
+    variant_offset: int = 0,
 ) -> InlineKeyboardMarkup:
     active_action = "deactivate" if product.is_active else "activate"
     active_label = (
@@ -59,8 +85,25 @@ def build_product_details_keyboard(
                 callback_data=f"admin:v:o:{variant.id}",
             )
         ]
-        for variant in product.variants[:20]
+        for variant in product.variants[
+            variant_offset : variant_offset + VARIANT_PAGE_SIZE
+        ]
     ]
+    variant_navigation = []
+    if variant_offset:
+        variant_navigation.append(
+            InlineKeyboardButton(
+                text="⬅️ Варианты",
+                callback_data=f"admin:p:v:{variant_offset - VARIANT_PAGE_SIZE}:{product.id}",
+            )
+        )
+    if variant_offset + VARIANT_PAGE_SIZE < len(product.variants):
+        variant_navigation.append(
+            InlineKeyboardButton(
+                text="Варианты ➡️",
+                callback_data=f"admin:p:v:{variant_offset + VARIANT_PAGE_SIZE}:{product.id}",
+            )
+        )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -73,6 +116,12 @@ def build_product_details_keyboard(
                 InlineKeyboardButton(
                     text="📝 Изменить описание",
                     callback_data=f"admin:p:d:{product.id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🖼️ Фотографии",
+                    callback_data=f"ad:p:im:{product.id}",
                 )
             ],
             [
@@ -92,6 +141,7 @@ def build_product_details_keyboard(
                 )
             ],
             *variant_rows,
+            *([variant_navigation] if variant_navigation else []),
             [
                 InlineKeyboardButton(
                     text="🗃️ Архивировать товар",
@@ -149,15 +199,21 @@ def format_product_list(title: str, products: tuple[AdminProductSummary, ...]) -
     return f"<b>{title}</b>\n\nВыбери товар для управления."
 
 
-def format_product_details(product: AdminProductDetails) -> str:
+def format_product_details(
+    product: AdminProductDetails, *, variant_offset: int = 0
+) -> str:
     description = product.description or "не указано"
+    if len(description) > 1_500:
+        description = description[:1_500] + "…"
     variants = (
         "\n".join(
             "- "
             f"{'✅' if variant.is_active else '🗃️'} "
-            f"{html.quote(variant.title)} · {variant.price_amount / 100:.2f} "
+            f"{html.quote(variant.title[:80])} · {variant.price_amount / 100:.2f} "
             f"{html.quote(variant.currency)} · доступно: {variant.available_quantity}"
-            for variant in product.variants
+            for variant in product.variants[
+                variant_offset : variant_offset + VARIANT_PAGE_SIZE
+            ]
         )
         or "Вариантов пока нет."
     )
@@ -167,7 +223,7 @@ def format_product_details(product: AdminProductDetails) -> str:
         f"Slug: {html.code(product.slug)}\n"
         f"Описание: {html.quote(description)}\n"
         f"Фотографий: {len(product.images)}\n\n"
-        f"<b>Варианты</b>\n{variants}"
+        f"<b>Варианты</b> ({len(product.variants)})\n{variants}"
     )
 
 
@@ -183,12 +239,18 @@ async def get_products_or_show_error(
     api_gateway_client: ApiGatewayClient,
     *,
     limit: int = 50,
+    offset: int = 0,
     recent_first: bool = False,
+    is_active: bool | None = None,
+    search: str | None = None,
 ) -> tuple[AdminProductSummary, ...] | None:
     try:
         return await api_gateway_client.list_products(
             limit=limit,
+            offset=offset,
             recent_first=recent_first,
+            is_active=is_active,
+            search=search,
         )
     except ApiGatewayAuthenticationError:
         await callback.answer("Ошибка авторизации API", show_alert=True)
@@ -201,6 +263,8 @@ async def show_product_details(
     callback: CallbackQuery,
     api_gateway_client: ApiGatewayClient,
     product_id: UUID,
+    *,
+    variant_offset: int = 0,
 ) -> None:
     try:
         product = await api_gateway_client.get_product(product_id)
@@ -214,9 +278,11 @@ async def show_product_details(
     await callback.answer()
     if callback.message is not None:
         await callback.message.edit_text(
-            format_product_details(product),
+            format_product_details(product, variant_offset=variant_offset),
             parse_mode=ParseMode.HTML,
-            reply_markup=build_product_details_keyboard(product),
+            reply_markup=build_product_details_keyboard(
+                product, variant_offset=variant_offset
+            ),
         )
 
 
@@ -248,6 +314,36 @@ def register_product_browser_handlers(
     router: Router,
     api_gateway_client: ApiGatewayClient,
 ) -> None:
+    async def show_product_page(
+        callback: CallbackQuery,
+        *,
+        page_kind: str,
+        offset: int,
+        search: str | None = None,
+    ) -> None:
+        page = await get_products_or_show_error(
+            callback,
+            api_gateway_client,
+            limit=PRODUCT_PAGE_SIZE + 1,
+            offset=offset,
+            is_active=False if page_kind == "archive" else None,
+            search=search,
+        )
+        if page is None or callback.message is None:
+            return
+        title = "Архив товаров" if page_kind == "archive" else "Результаты поиска"
+        await callback.answer()
+        await callback.message.edit_text(
+            format_product_list(title, page[:PRODUCT_PAGE_SIZE]),
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_products_keyboard(
+                page[:PRODUCT_PAGE_SIZE],
+                page_kind=page_kind,
+                offset=offset,
+                has_more=len(page) > PRODUCT_PAGE_SIZE,
+            ),
+        )
+
     @router.callback_query(F.data == "admin:products-list")
     async def list_recent_products(callback: CallbackQuery) -> None:
         products = await get_products_or_show_error(
@@ -267,17 +363,33 @@ def register_product_browser_handlers(
 
     @router.callback_query(F.data == "admin:products-archive")
     async def list_archived_products(callback: CallbackQuery) -> None:
-        products = await get_products_or_show_error(callback, api_gateway_client)
-        if products is None or callback.message is None:
+        await show_product_page(callback, page_kind="archive", offset=0)
+
+    @router.callback_query(F.data.startswith("admin:p:page:"))
+    async def open_product_page(callback: CallbackQuery, state: FSMContext) -> None:
+        parts = (callback.data or "").split(":")
+        if (
+            len(parts) != 5
+            or parts[3] not in {"archive", "search"}
+            or not parts[4].isdecimal()
+        ):
+            await callback.answer("Некорректная страница", show_alert=True)
             return
-        archived_products = tuple(
-            product for product in products if not product.is_active
-        )
-        await callback.answer()
-        await callback.message.edit_text(
-            format_product_list("Архив товаров", archived_products),
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_products_keyboard(archived_products),
+        offset = int(parts[4])
+        if offset > 100_000 or offset % PRODUCT_PAGE_SIZE:
+            await callback.answer("Некорректная страница", show_alert=True)
+            return
+        search = None
+        if parts[3] == "search":
+            data = await state.get_data()
+            search = data.get("product_search")
+            if await state.get_state() != SearchProduct.results.state or not isinstance(
+                search, str
+            ):
+                await callback.answer("Поиск истёк. Начните заново.", show_alert=True)
+                return
+        await show_product_page(
+            callback, page_kind=parts[3], offset=offset, search=search
         )
 
     @router.callback_query(F.data == "admin:products-search")
@@ -310,7 +422,9 @@ def register_product_browser_handlers(
             await message.answer("Введи хотя бы один символ для поиска.")
             return
         try:
-            products = await api_gateway_client.list_products()
+            page = await api_gateway_client.list_products(
+                limit=PRODUCT_PAGE_SIZE + 1, search=query
+            )
         except ApiGatewayAuthenticationError:
             await message.answer("Ошибка авторизации API.")
             return
@@ -318,14 +432,16 @@ def register_product_browser_handlers(
             await message.answer("Каталог временно недоступен. Повтори позже.")
             return
 
-        matched_products = tuple(
-            product for product in products if query in product.title.casefold()
-        )
-        await state.clear()
+        await state.update_data(product_search=query)
+        await state.set_state(SearchProduct.results)
         await message.answer(
-            format_product_list("Результаты поиска", matched_products),
+            format_product_list("Результаты поиска", page[:PRODUCT_PAGE_SIZE]),
             parse_mode=ParseMode.HTML,
-            reply_markup=build_products_keyboard(matched_products),
+            reply_markup=build_products_keyboard(
+                page[:PRODUCT_PAGE_SIZE],
+                page_kind="search",
+                has_more=len(page) > PRODUCT_PAGE_SIZE,
+            ),
         )
 
     @router.callback_query(F.data.startswith("admin:p:o:"))
@@ -335,6 +451,21 @@ def register_product_browser_handlers(
             await callback.answer("Некорректный товар", show_alert=True)
             return
         await show_product_details(callback, api_gateway_client, product_id)
+
+    @router.callback_query(F.data.startswith("admin:p:v:"))
+    async def open_variant_page(callback: CallbackQuery) -> None:
+        parts = (callback.data or "").split(":")
+        if len(parts) != 5 or not parts[3].isdecimal():
+            await callback.answer("Некорректная страница", show_alert=True)
+            return
+        offset = int(parts[3])
+        product_id = parse_product_id(parts[4])
+        if offset > 100_000 or offset % VARIANT_PAGE_SIZE or product_id is None:
+            await callback.answer("Некорректная страница", show_alert=True)
+            return
+        await show_product_details(
+            callback, api_gateway_client, product_id, variant_offset=offset
+        )
 
     @router.callback_query(F.data.startswith("admin:p:t:"))
     async def begin_edit_product_title(

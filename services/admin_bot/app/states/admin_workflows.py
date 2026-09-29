@@ -3,6 +3,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 class SearchProduct(StatesGroup):
     query = State()
+    results = State()
 
 
 class SearchOrder(StatesGroup):
@@ -21,6 +22,12 @@ class CustomAnalytics(StatesGroup):
 class EditProduct(StatesGroup):
     title = State()
     description = State()
+
+
+class EditProductImage(StatesGroup):
+    add = State()
+    replace = State()
+    position = State()
 
 
 class EditProductVariant(StatesGroup):
@@ -42,3 +49,11 @@ class CreateDeliveryMethod(StatesGroup):
     description = State()
     price = State()
     confirmation = State()
+
+
+class EditTrackingNumber(StatesGroup):
+    value = State()
+
+
+class EditDeliveryMethod(StatesGroup):
+    value = State()

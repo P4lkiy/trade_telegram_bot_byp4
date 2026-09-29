@@ -3,12 +3,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import require_admin_bot_internal_auth
 from app.api.admin_actor import AdminActorRequest
 from app.db.session import get_db_session
+from app.db.models.product import Product, ProductVariant
 from app.services.products import (
     AdminProduct,
     AdminProductImage,
@@ -34,6 +36,11 @@ from app.services.products import (
     move_product_variant_image,
     replace_product_variant_image,
     create_product as create_standalone_product,
+    add_product_image,
+    replace_product_image,
+    move_product_image,
+    delete_product_image,
+    ProductImageMinimumCountError,
 )
 from app.services.users import upsert_telegram_user
 
@@ -253,6 +260,96 @@ class AdminProductsResponse(BaseModel):
 
 
 @router.post(
+    "/{product_id}/images",
+    response_model=ProductImageResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_image_to_product(
+    product_id: UUID,
+    payload: AddProductVariantImageRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProductImageResponse:
+    try:
+        image = await add_product_image(
+            db_session,
+            product_id,
+            NewProductImage(str(payload.image_url), payload.sort_order),
+        )
+        if image is None:
+            raise HTTPException(status_code=404, detail="Product not found")
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+    return ProductImageResponse.model_validate(image)
+
+
+@router.patch("/product-images/{image_id}", response_model=ProductImageResponse)
+async def replace_image_for_product(
+    image_id: UUID,
+    payload: ReplaceProductVariantImageRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProductImageResponse:
+    try:
+        image = await replace_product_image(
+            db_session, image_id, str(payload.image_url)
+        )
+        if image is None:
+            raise HTTPException(status_code=404, detail="Product image not found")
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+    return ProductImageResponse.model_validate(image)
+
+
+@router.post("/product-images/{image_id}/move", response_model=ProductImageResponse)
+async def move_image_for_product(
+    image_id: UUID,
+    payload: MoveProductVariantImageRequest,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ProductImageResponse:
+    try:
+        image = await move_product_image(db_session, image_id, payload.position)
+        if image is None:
+            raise HTTPException(status_code=404, detail="Product image not found")
+        await db_session.commit()
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+    return ProductImageResponse.model_validate(image)
+
+
+@router.delete("/product-images/{image_id}", status_code=204)
+async def delete_image_for_product(
+    image_id: UUID,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    try:
+        image = await delete_product_image(db_session, image_id)
+        if image is None:
+            raise HTTPException(status_code=404, detail="Product image not found")
+        await db_session.commit()
+    except ProductImageMinimumCountError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=409, detail="A product must retain an image"
+        ) from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+    return Response(status_code=204)
+
+
+@router.post(
     "/variants/{product_variant_id}/images",
     response_model=ProductImageResponse,
     status_code=status.HTTP_201_CREATED,
@@ -385,6 +482,36 @@ async def delete_image_for_product_variant(
 
 
 @router.get(
+    "/variants/by-sku/{sku}",
+    response_model=AdminProductVariantResponse,
+)
+async def get_product_variant_by_sku_for_admin(
+    sku: str,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminProductVariantResponse:
+    try:
+        variant_id = await db_session.scalar(
+            select(ProductVariant.id).where(ProductVariant.sku == sku)
+        )
+        variant = (
+            await get_admin_product_variant_by_id(db_session, variant_id)
+            if variant_id is not None
+            else None
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+    if variant is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Product variant not found"
+        )
+    return build_admin_product_variant_response(variant)
+
+
+@router.get(
     "/variants/{product_variant_id}",
     response_model=AdminProductVariantResponse,
 )
@@ -466,6 +593,8 @@ async def list_products_for_admin(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
     recent_first: bool = False,
+    is_active: bool | None = None,
+    search: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ) -> AdminProductsResponse:
     try:
         products = await list_admin_products(
@@ -473,6 +602,8 @@ async def list_products_for_admin(
             limit=limit,
             offset=offset,
             recent_first=recent_first,
+            is_active=is_active,
+            search=search,
         )
     except SQLAlchemyError as error:
         await db_session.rollback()
@@ -486,6 +617,36 @@ async def list_products_for_admin(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get(
+    "/by-slug/{slug}",
+    response_model=AdminProductResponse,
+)
+async def get_product_by_slug_for_admin(
+    slug: str,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminProductResponse:
+    try:
+        product_id = await db_session.scalar(
+            select(Product.id).where(Product.slug == slug)
+        )
+        product = (
+            await get_admin_product_by_id(db_session, product_id)
+            if product_id is not None
+            else None
+        )
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        ) from error
+    if product is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Product not found"
+        )
+    return build_admin_product_response(product)
 
 
 @router.get(

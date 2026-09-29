@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.db.models.access_code import AccessCodeStatus
 from app.db.session import get_db_session
 from app.main import app
+from app.services.access_codes import AccessCodeRevocationUnavailableError
 
 TEST_INTERNAL_API_SECRET = "test-admin-bot-internal-secret-123456"
 INTERNAL_SECRET_HEADER = "X-Admin-Bot-Internal-Secret"
@@ -29,6 +30,7 @@ class FakeDbSession:
 
 def build_create_access_code_payload() -> dict[str, object]:
     return {
+        "request_id": "00000000-0000-0000-0000-000000000002",
         "admin": {
             "telegram_user_id": 123,
             "telegram_username": "mark_admin",
@@ -78,7 +80,7 @@ def fake_access_code_creation(
     )
     monkeypatch.setattr(
         admin_access_codes_api,
-        "create_access_code",
+        "create_access_code_idempotent",
         create_code,
     )
     app.dependency_overrides[get_db_session] = override_get_db_session
@@ -143,6 +145,7 @@ def test_create_access_code_commits_and_returns_raw_code(
 
     create_call = create_code.await_args.kwargs
     assert create_call["session"] is db_session
+    assert create_call["request_id"] == UUID("00000000-0000-0000-0000-000000000002")
     assert create_call["created_by_user_id"] == UUID(
         "00000000-0000-0000-0000-000000000001",
     )
@@ -188,3 +191,56 @@ def test_create_access_code_rolls_back_database_failure(
     assert response.json() == {"detail": "Service temporarily unavailable"}
     db_session.commit.assert_not_awaited()
     db_session.rollback.assert_awaited_once_with()
+
+
+def test_revoke_code_commits_and_records_admin(
+    fake_access_code_creation: tuple[FakeDbSession, AsyncMock, AsyncMock, datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session, upsert_admin, _, expires_at = fake_access_code_creation
+    code_id = UUID("00000000-0000-0000-0000-000000000002")
+    revoke_code = AsyncMock(
+        return_value=SimpleNamespace(
+            id=code_id,
+            status=AccessCodeStatus.REVOKED,
+            created_at=datetime(2030, 1, 1, tzinfo=UTC),
+            expires_at=expires_at,
+            redeemed_at=None,
+            revoked_at=datetime(2030, 1, 2, tzinfo=UTC),
+        )
+    )
+    monkeypatch.setattr(admin_access_codes_api, "revoke_access_code", revoke_code)
+
+    response = client.post(
+        f"/internal/admin/access-codes/{code_id}/revoke",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        json={"admin": build_create_access_code_payload()["admin"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "revoked"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert (
+        revoke_code.await_args.kwargs["revoked_by_user_id"]
+        == upsert_admin.return_value.id
+    )
+    db_session.commit.assert_awaited_once_with()
+
+
+def test_revoke_redeemed_code_returns_conflict(
+    fake_access_code_creation: tuple[FakeDbSession, AsyncMock, AsyncMock, datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session, _, _, _ = fake_access_code_creation
+    revoke_code = AsyncMock(side_effect=AccessCodeRevocationUnavailableError())
+    monkeypatch.setattr(admin_access_codes_api, "revoke_access_code", revoke_code)
+
+    response = client.post(
+        "/internal/admin/access-codes/00000000-0000-0000-0000-000000000002/revoke",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        json={"admin": build_create_access_code_payload()["admin"]},
+    )
+
+    assert response.status_code == 409
+    db_session.rollback.assert_awaited_once_with()
+    db_session.commit.assert_not_awaited()

@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import secrets
+from uuid import UUID
 
 ACCESS_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 ACCESS_CODE_GROUP_COUNT = 5
@@ -17,6 +18,23 @@ def generate_access_code() -> str:
         secrets.choice(ACCESS_CODE_ALPHABET) for _ in range(ACCESS_CODE_LENGTH)
     )
 
+    return "-".join(
+        normalized_code[index : index + ACCESS_CODE_GROUP_LENGTH]
+        for index in range(0, ACCESS_CODE_LENGTH, ACCESS_CODE_GROUP_LENGTH)
+    )
+
+
+def derive_access_code(request_id: UUID, secret: str) -> str:
+    if not secret:
+        raise ValueError("access code HMAC secret must not be empty")
+    digest = hmac.new(
+        key=secret.encode(),
+        msg=b"access-code-issuance-v1:" + request_id.bytes,
+        digestmod=hashlib.sha256,
+    ).digest()
+    normalized_code = "".join(
+        ACCESS_CODE_ALPHABET[byte & 31] for byte in digest[:ACCESS_CODE_LENGTH]
+    )
     return "-".join(
         normalized_code[index : index + ACCESS_CODE_GROUP_LENGTH]
         for index in range(0, ACCESS_CODE_LENGTH, ACCESS_CODE_GROUP_LENGTH)

@@ -217,6 +217,34 @@ def test_admin_delivery_methods_list_all_methods(
         session=ANY,
         limit=10,
         offset=2,
+        is_active=None,
+    )
+
+
+def test_admin_delivery_methods_can_filter_archived_methods(
+    fake_admin_delivery_methods_api: tuple[
+        FakeDbSession,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+    ],
+) -> None:
+    _, list_methods, _, _, _, _ = fake_admin_delivery_methods_api
+
+    response = client.get(
+        "/internal/admin/delivery-methods",
+        headers=admin_headers(),
+        params={"is_active": "false"},
+    )
+
+    assert response.status_code == 200
+    list_methods.assert_awaited_once_with(
+        session=ANY,
+        limit=20,
+        offset=0,
+        is_active=False,
     )
 
 
@@ -344,6 +372,29 @@ def test_admin_delivery_method_update_rejects_empty_payload(
 
     assert response.status_code == 422
     assert response.json() == {"detail": "At least one field must be provided"}
+    update_method.assert_not_awaited()
+    db_session.commit.assert_not_awaited()
+
+
+def test_admin_delivery_method_rejects_price_above_database_limit(
+    fake_admin_delivery_methods_api: tuple[
+        FakeDbSession,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+        AsyncMock,
+    ],
+) -> None:
+    db_session, _, _, _, update_method, _ = fake_admin_delivery_methods_api
+
+    response = client.patch(
+        f"/internal/admin/delivery-methods/{METHOD_ID}",
+        headers=admin_headers(),
+        json={"price_amount": 2_147_483_648},
+    )
+
+    assert response.status_code == 422
     update_method.assert_not_awaited()
     db_session.commit.assert_not_awaited()
 

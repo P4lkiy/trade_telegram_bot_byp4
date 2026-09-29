@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +15,8 @@ from app.services.analytics import (
     AnalyticsMoneySummary,
     AnalyticsOverview,
     AnalyticsTopVariant,
+    AuditReportTooLargeError,
+    PaidOrderAuditRow,
 )
 
 TEST_INTERNAL_API_SECRET = "test-admin-bot-internal-secret-123456"
@@ -135,3 +138,61 @@ def test_analytics_rejects_invalid_period(
 
     assert response.status_code == 422
     fake_analytics_query.assert_not_awaited()
+
+
+def test_monthly_audit_exports_paid_orders_in_berlin_calendar_month(
+    fake_analytics_query: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    query = AsyncMock(
+        return_value=(
+            PaidOrderAuditRow(
+                order_id=UUID("00000000-0000-0000-0000-000000000040"),
+                created_at=datetime(2030, 3, 1, 8, tzinfo=UTC),
+                paid_at=datetime(2030, 3, 2, 9, tzinfo=UTC),
+                order_status="paid",
+                payment_method="cash",
+                currency="EUR",
+                order_total_amount=2500,
+                paid_amount=2500,
+                delivery_amount=500,
+                items_revenue_amount=2000,
+                items_cost_amount=1200,
+            ),
+        )
+    )
+    monkeypatch.setattr(admin_analytics_api, "get_paid_order_audit_rows", query)
+
+    response = client.get(
+        "/internal/admin/analytics/monthly-audit.csv",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        params={"year": 2030, "month": 3},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "monthly-audit-2030-03.csv" in response.headers["Content-Disposition"]
+    assert response.content.startswith(b"\xef\xbb\xbf")
+    assert b"2500,2500,500,2000,1200,800" in response.content
+    assert query.await_args.kwargs["period_start"] == datetime(
+        2030, 2, 28, 23, tzinfo=UTC
+    )
+    assert query.await_args.kwargs["period_end"] == datetime(
+        2030, 3, 31, 22, tzinfo=UTC
+    )
+
+
+def test_monthly_audit_rejects_large_report(
+    fake_analytics_query: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    query = AsyncMock(side_effect=AuditReportTooLargeError("Too many paid orders"))
+    monkeypatch.setattr(admin_analytics_api, "get_paid_order_audit_rows", query)
+
+    response = client.get(
+        "/internal/admin/analytics/monthly-audit.csv",
+        headers={INTERNAL_SECRET_HEADER: TEST_INTERNAL_API_SECRET},
+        params={"year": 2030, "month": 3},
+    )
+
+    assert response.status_code == 413

@@ -21,7 +21,12 @@ from app.services.admin_access_code_browser import (
     find_admin_access_code,
     list_admin_access_codes,
 )
-from app.services.access_codes import create_access_code
+from app.services.access_codes import (
+    AccessCodeIssuanceConflictError,
+    AccessCodeRevocationUnavailableError,
+    create_access_code_idempotent,
+    revoke_access_code,
+)
 from app.services.users import upsert_telegram_user
 
 router = APIRouter(
@@ -33,6 +38,7 @@ router = APIRouter(
 
 class CreateAccessCodeRequest(BaseModel):
     admin: AdminActorRequest
+    request_id: UUID
     expires_in_days: int = Field(default=7, ge=1, le=30)
 
 
@@ -60,6 +66,10 @@ class AccessCodeHistoryResponse(BaseModel):
 
 class FindAccessCodeRequest(BaseModel):
     query: str = Field(min_length=1, max_length=64)
+
+
+class RevokeAccessCodeRequest(BaseModel):
+    admin: AdminActorRequest
 
 
 def build_record_response(record: AccessCodeRecord) -> AccessCodeRecordResponse:
@@ -149,13 +159,17 @@ async def create_admin_access_code(
             last_name=payload.admin.last_name,
             language_code=payload.admin.language_code,
         )
-        created = await create_access_code(
+        created = await create_access_code_idempotent(
             session=db_session,
+            request_id=payload.request_id,
             created_by_user_id=admin.id,
             expires_at=expires_at,
             hmac_secret=settings.access_code_hmac_secret,
         )
         await db_session.commit()
+    except AccessCodeIssuanceConflictError as error:
+        await db_session.rollback()
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except SQLAlchemyError as error:
         await db_session.rollback()
         raise HTTPException(
@@ -168,4 +182,45 @@ async def create_admin_access_code(
         access_code=created.raw_code,
         status=created.access_code.status,
         expires_at=created.access_code.expires_at,
+    )
+
+
+@router.post("/{code_id}/revoke", response_model=AccessCodeRecordResponse)
+async def revoke_admin_access_code(
+    code_id: UUID,
+    payload: RevokeAccessCodeRequest,
+    response: Response,
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AccessCodeRecordResponse:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        admin = await upsert_telegram_user(
+            session=db_session,
+            telegram_user_id=payload.admin.telegram_user_id,
+            telegram_username=payload.admin.telegram_username,
+            first_name=payload.admin.first_name,
+            last_name=payload.admin.last_name,
+            language_code=payload.admin.language_code,
+        )
+        code = await revoke_access_code(
+            db_session,
+            code_id=code_id,
+            revoked_by_user_id=admin.id,
+            now=datetime.now(UTC),
+        )
+        if code is None:
+            await db_session.rollback()
+            raise HTTPException(status_code=404, detail="Code not found")
+        await db_session.commit()
+    except AccessCodeRevocationUnavailableError as error:
+        await db_session.rollback()
+        raise HTTPException(status_code=409, detail="Code already redeemed") from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+
+    return build_record_response(
+        AccessCodeRecord(code=code, redeemed_by_telegram_user_id=None)
     )

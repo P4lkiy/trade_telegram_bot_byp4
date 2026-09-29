@@ -43,6 +43,11 @@ class AccessCode(Base):
         ForeignKey("users.id"),
         index=True,
     )
+    revoked_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+    )
     status: Mapped[AccessCodeStatus] = mapped_column(
         Enum(
             AccessCodeStatus,

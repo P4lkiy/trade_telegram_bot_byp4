@@ -59,17 +59,24 @@ def test_delivery_method_service_manages_active_and_archived_methods() -> None:
                     )
 
                     active_methods = await list_active_delivery_methods(session)
-                    assert [method.code for method in active_methods] == [
+                    assert [
+                        method.code
+                        for method in active_methods
+                        if suffix in method.code
+                    ] == [
                         courier_method.code,
                         pickup_method.code,
                     ]
 
                     admin_methods = await list_admin_delivery_methods(
                         session=session,
-                        limit=2,
-                        offset=1,
+                        limit=100,
+                        offset=0,
                     )
-                    assert [method.code for method in admin_methods] == [
+                    assert [
+                        method.code for method in admin_methods if suffix in method.code
+                    ] == [
+                        inactive_method.code,
                         courier_method.code,
                         pickup_method.code,
                     ]
@@ -95,7 +102,11 @@ def test_delivery_method_service_manages_active_and_archived_methods() -> None:
                     assert archived_method.is_active is False
 
                     active_methods = await list_active_delivery_methods(session)
-                    assert [method.code for method in active_methods] == [
+                    assert [
+                        method.code
+                        for method in active_methods
+                        if suffix in method.code
+                    ] == [
                         courier_method.code,
                     ]
 

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -271,10 +271,12 @@ class ApiGatewayClient:
         self,
         admin: AdminActor,
         expires_in_days: int = 7,
+        request_id: UUID | None = None,
     ) -> IssuedAccessCode:
         if not 1 <= expires_in_days <= 30:
             raise ValueError("expires_in_days must be between 1 and 30")
 
+        request_id = request_id or uuid4()
         try:
             response = await self._http_client.post(
                 "/internal/admin/access-codes",
@@ -289,6 +291,7 @@ class ApiGatewayClient:
                         "last_name": admin.last_name,
                         "language_code": admin.language_code,
                     },
+                    "request_id": str(request_id),
                     "expires_in_days": expires_in_days,
                 },
             )
@@ -396,6 +399,28 @@ class ApiGatewayClient:
         return await self._request_admin_profile(
             "POST", "/internal/admin/profile", self._build_admin_payload(admin)
         )
+
+    async def revoke_access_code(
+        self, code_id: UUID, admin: AdminActor
+    ) -> AccessCodeRecord:
+        try:
+            response = await self._http_client.post(
+                f"/internal/admin/access-codes/{code_id}/revoke",
+                headers=self._build_internal_headers(),
+                json=self._build_admin_payload(admin),
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        if response.status_code == 409:
+            raise ApiGatewayConflictError("Code already redeemed")
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            record = self._parse_access_code_record(response.json())
+            if record.id != code_id or record.status != "revoked":
+                raise ValueError("Revoked code response does not match")
+            return record
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError("Invalid revoked code response") from error
 
     async def set_admin_notifications(
         self, admin: AdminActor, *, enabled: bool
@@ -535,24 +560,52 @@ class ApiGatewayClient:
                 "API Gateway returned an invalid response",
             ) from error
 
+    async def download_monthly_audit(self, *, year: int, month: int) -> bytes:
+        if not 2000 <= year <= 2100 or not 1 <= month <= 12:
+            raise ValueError("Invalid audit month")
+        try:
+            response = await self._http_client.get(
+                "/internal/admin/analytics/monthly-audit.csv",
+                headers=self._build_internal_headers(),
+                params={"year": year, "month": month},
+                timeout=30,
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={200})
+        if not response.headers.get("content-type", "").startswith("text/csv"):
+            raise ApiGatewayResponseError("Invalid audit report content type")
+        if not response.content or len(response.content) > 10_000_000:
+            raise ApiGatewayResponseError("Invalid audit report size")
+        return response.content
+
     async def list_products(
         self,
         limit: int = 50,
         *,
+        offset: int = 0,
         recent_first: bool = False,
+        is_active: bool | None = None,
+        search: str | None = None,
     ) -> tuple[AdminProductSummary, ...]:
-        if not 1 <= limit <= 100:
-            raise ValueError("limit must be between 1 and 100")
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("Invalid product pagination")
+
+        params: dict[str, int | str | bool] = {
+            "limit": limit,
+            "offset": offset,
+            "recent_first": str(recent_first).lower(),
+        }
+        if is_active is not None:
+            params["is_active"] = is_active
+        if search is not None:
+            params["search"] = search
 
         try:
             response = await self._http_client.get(
                 "/internal/admin/products",
                 headers=self._build_internal_headers(),
-                params={
-                    "limit": limit,
-                    "offset": 0,
-                    "recent_first": str(recent_first).lower(),
-                },
+                params=params,
             )
         except httpx.HTTPError as error:
             raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
@@ -584,6 +637,24 @@ class ApiGatewayClient:
         except httpx.HTTPError as error:
             raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
 
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            return self._parse_admin_product_details(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response",
+            ) from error
+
+    async def get_product_by_slug(self, slug: str) -> AdminProductDetails | None:
+        try:
+            response = await self._http_client.get(
+                f"/internal/admin/products/by-slug/{slug}",
+                headers=self._build_internal_headers(),
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        if response.status_code == 404:
+            return None
         self._ensure_success(response=response, expected_status_codes={200})
         try:
             return self._parse_admin_product_details(response.json())
@@ -659,6 +730,26 @@ class ApiGatewayClient:
                 "API Gateway returned an invalid response",
             ) from error
 
+    async def get_product_variant_by_sku(
+        self, sku: str
+    ) -> AdminProductVariantSummary | None:
+        try:
+            response = await self._http_client.get(
+                f"/internal/admin/products/variants/by-sku/{sku}",
+                headers=self._build_internal_headers(),
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        if response.status_code == 404:
+            return None
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            return self._parse_admin_product_variant(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
     async def update_product_variant(
         self,
         product_variant_id: UUID,
@@ -710,6 +801,73 @@ class ApiGatewayClient:
         except httpx.HTTPError as error:
             raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
 
+        self._ensure_success(response=response, expected_status_codes={204})
+
+    async def add_product_image(
+        self, product_id: UUID, *, image_url: str, sort_order: int
+    ) -> AdminProductImage:
+        try:
+            response = await self._http_client.post(
+                f"/internal/admin/products/{product_id}/images",
+                headers=self._build_internal_headers(),
+                json={"image_url": image_url, "sort_order": sort_order},
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={201})
+        try:
+            return self._parse_admin_product_image(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
+    async def replace_product_image(
+        self, image_id: UUID, *, image_url: str
+    ) -> AdminProductImage:
+        try:
+            response = await self._http_client.patch(
+                f"/internal/admin/products/product-images/{image_id}",
+                headers=self._build_internal_headers(),
+                json={"image_url": image_url},
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            return self._parse_admin_product_image(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
+    async def move_product_image(
+        self, image_id: UUID, *, position: int
+    ) -> AdminProductImage:
+        try:
+            response = await self._http_client.post(
+                f"/internal/admin/products/product-images/{image_id}/move",
+                headers=self._build_internal_headers(),
+                json={"position": position},
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            return self._parse_admin_product_image(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError(
+                "API Gateway returned an invalid response"
+            ) from error
+
+    async def delete_product_image(self, image_id: UUID) -> None:
+        try:
+            response = await self._http_client.delete(
+                f"/internal/admin/products/product-images/{image_id}",
+                headers=self._build_internal_headers(),
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
         self._ensure_success(response=response, expected_status_codes={204})
 
     async def add_product_variant_image(
@@ -909,15 +1067,21 @@ class ApiGatewayClient:
     async def list_delivery_methods(
         self,
         limit: int = 50,
+        offset: int = 0,
+        is_active: bool | None = None,
     ) -> tuple[AdminDeliveryMethod, ...]:
-        if not 1 <= limit <= 100:
-            raise ValueError("limit must be between 1 and 100")
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("Invalid delivery method pagination")
+
+        params: dict[str, int | bool] = {"limit": limit, "offset": offset}
+        if is_active is not None:
+            params["is_active"] = is_active
 
         try:
             response = await self._http_client.get(
                 "/internal/admin/delivery-methods",
                 headers=self._build_internal_headers(),
-                params={"limit": limit, "offset": 0},
+                params=params,
             )
         except httpx.HTTPError as error:
             raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
@@ -937,6 +1101,56 @@ class ApiGatewayClient:
             raise ApiGatewayResponseError(
                 "API Gateway returned an invalid response",
             ) from error
+
+    async def get_delivery_method(self, method_id: UUID) -> AdminDeliveryMethod:
+        try:
+            response = await self._http_client.get(
+                f"/internal/admin/delivery-methods/{method_id}",
+                headers=self._build_internal_headers(),
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            return self._parse_admin_delivery_method(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError("Invalid delivery method response") from error
+
+    async def update_delivery_method(
+        self, method_id: UUID, changes: dict[str, object]
+    ) -> AdminDeliveryMethod:
+        if not changes or changes.keys() - {
+            "code",
+            "kind",
+            "title",
+            "description",
+            "price_amount",
+            "is_active",
+        }:
+            raise ValueError("Unsupported delivery method update")
+        try:
+            response = await self._http_client.patch(
+                f"/internal/admin/delivery-methods/{method_id}",
+                headers=self._build_internal_headers(),
+                json=changes,
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={200})
+        try:
+            return self._parse_admin_delivery_method(response.json())
+        except (KeyError, TypeError, ValueError) as error:
+            raise ApiGatewayResponseError("Invalid delivery method response") from error
+
+    async def archive_delivery_method(self, method_id: UUID) -> None:
+        try:
+            response = await self._http_client.delete(
+                f"/internal/admin/delivery-methods/{method_id}",
+                headers=self._build_internal_headers(),
+            )
+        except httpx.HTTPError as error:
+            raise ApiGatewayUnavailableError("API Gateway is unavailable") from error
+        self._ensure_success(response=response, expected_status_codes={204})
 
     async def accept_order(
         self,
@@ -1062,12 +1276,20 @@ class ApiGatewayClient:
         order_id: UUID,
         admin: AdminActor,
         status: str,
+        tracking_number: str | None = None,
     ) -> AdminDeliveryStatusUpdate:
         if status not in {"ready", "shipped", "delivered"}:
             raise ValueError("Unsupported delivery status")
+        if tracking_number is not None and (
+            status not in {"shipped", "delivered"}
+            or not 1 <= len(tracking_number) <= 128
+        ):
+            raise ValueError("Invalid tracking number")
 
         payload = self._build_admin_payload(admin)
         payload["status"] = status
+        if tracking_number is not None:
+            payload["tracking_number"] = tracking_number
         try:
             response = await self._http_client.patch(
                 f"/internal/admin/orders/{order_id}/delivery",

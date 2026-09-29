@@ -135,7 +135,9 @@ def test_catalog_returns_visible_products_with_availability() -> None:
                         offset=0,
                     )
 
-                    assert [product.slug for product in catalog] == [
+                    assert [
+                        product.slug for product in catalog if suffix in product.slug
+                    ] == [
                         visible_available.slug,
                         visible_sold_out.slug,
                         visible_without_variants.slug,

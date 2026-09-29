@@ -1,20 +1,101 @@
-from datetime import datetime
+import csv
+from datetime import UTC, datetime
+from io import StringIO
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import require_admin_bot_internal_auth
 from app.db.session import get_db_session
-from app.services.analytics import AnalyticsOverview, get_analytics_overview
+from app.services.analytics import (
+    AnalyticsOverview,
+    AuditReportTooLargeError,
+    PaidOrderAuditRow,
+    get_analytics_overview,
+    get_paid_order_audit_rows,
+)
 
 router = APIRouter(
     prefix="/internal/admin/analytics",
     tags=["internal-admin-analytics"],
     dependencies=[Depends(require_admin_bot_internal_auth)],
 )
+REPORT_TIMEZONE = ZoneInfo("Europe/Berlin")
+
+
+def build_monthly_audit_csv(rows: tuple[PaidOrderAuditRow, ...]) -> bytes:
+    output = StringIO()
+    writer = csv.writer(output, lineterminator="\r\n")
+    writer.writerow(
+        (
+            "order_id",
+            "created_at_utc",
+            "paid_at_utc",
+            "order_status",
+            "payment_method",
+            "currency",
+            "order_total_minor",
+            "paid_amount_minor",
+            "delivery_amount_minor",
+            "items_revenue_minor",
+            "items_cost_minor",
+            "items_profit_minor",
+        )
+    )
+    for row in rows:
+        writer.writerow(
+            (
+                str(row.order_id),
+                row.created_at.isoformat(),
+                row.paid_at.isoformat(),
+                row.order_status,
+                row.payment_method,
+                row.currency,
+                row.order_total_amount,
+                row.paid_amount,
+                row.delivery_amount,
+                row.items_revenue_amount,
+                row.items_cost_amount,
+                row.items_revenue_amount - row.items_cost_amount,
+            )
+        )
+    return ("\ufeff" + output.getvalue()).encode("utf-8")
+
+
+@router.get("/monthly-audit.csv")
+async def download_monthly_audit(
+    db_session: Annotated[AsyncSession, Depends(get_db_session)],
+    year: Annotated[int, Query(ge=2000, le=2100)],
+    month: Annotated[int, Query(ge=1, le=12)],
+) -> Response:
+    start = datetime(year, month, 1, tzinfo=REPORT_TIMEZONE)
+    next_year, next_month = (year + 1, 1) if month == 12 else (year, month + 1)
+    end = datetime(next_year, next_month, 1, tzinfo=REPORT_TIMEZONE)
+    try:
+        rows = await get_paid_order_audit_rows(
+            db_session,
+            period_start=start.astimezone(UTC),
+            period_end=end.astimezone(UTC),
+        )
+    except AuditReportTooLargeError as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=503, detail="Service temporarily unavailable"
+        ) from error
+    return Response(
+        content=build_monthly_audit_csv(rows),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="monthly-audit-{year:04d}-{month:02d}.csv"',
+        },
+    )
 
 
 class AnalyticsMoneyResponse(BaseModel):

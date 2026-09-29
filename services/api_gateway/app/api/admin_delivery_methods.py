@@ -37,7 +37,7 @@ class CreateDeliveryMethodRequest(BaseModel):
     kind: DeliveryMethodKind
     title: str = Field(min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=5000)
-    price_amount: int = Field(default=0, ge=0)
+    price_amount: int = Field(default=0, ge=0, le=2_147_483_647)
     currency: str = Field(
         default="EUR",
         min_length=3,
@@ -60,7 +60,7 @@ class UpdateDeliveryMethodRequest(BaseModel):
     kind: DeliveryMethodKind | None = None
     title: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=5000)
-    price_amount: int | None = Field(default=None, ge=0)
+    price_amount: int | None = Field(default=None, ge=0, le=2_147_483_647)
     currency: str | None = Field(
         default=None,
         min_length=3,
@@ -110,12 +110,14 @@ async def list_delivery_methods_for_admin(
     db_session: Annotated[AsyncSession, Depends(get_db_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    is_active: bool | None = None,
 ) -> AdminDeliveryMethodsResponse:
     try:
         delivery_methods = await list_admin_delivery_methods(
             session=db_session,
             limit=limit,
             offset=offset,
+            is_active=is_active,
         )
     except SQLAlchemyError as error:
         await db_session.rollback()

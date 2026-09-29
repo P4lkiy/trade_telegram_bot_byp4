@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.access_code import AccessCode, AccessCodeStatus
@@ -10,6 +11,7 @@ from app.db.models.user import AccessStatus, User
 from app.security.access_code_crypto import (
     AccessCodeFormatError,
     calculate_access_code_digest,
+    derive_access_code,
     generate_access_code,
 )
 
@@ -28,6 +30,80 @@ class RedeemedAccessCode:
 
 class AccessCodeRedemptionError(ValueError):
     pass
+
+
+class AccessCodeRevocationUnavailableError(ValueError):
+    pass
+
+
+class AccessCodeIssuanceConflictError(ValueError):
+    pass
+
+
+async def create_access_code_idempotent(
+    session: AsyncSession,
+    *,
+    request_id: UUID,
+    created_by_user_id: UUID,
+    expires_at: datetime,
+    hmac_secret: str,
+) -> CreatedAccessCode:
+    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+        raise ValueError("expires_at must be timezone-aware")
+    raw_code = derive_access_code(request_id, hmac_secret)
+    code_digest = calculate_access_code_digest(raw_code, hmac_secret)
+    statement = (
+        insert(AccessCode)
+        .values(
+            id=request_id,
+            code_digest=code_digest,
+            created_by_user_id=created_by_user_id,
+            expires_at=expires_at,
+        )
+        .on_conflict_do_nothing(index_elements=[AccessCode.id])
+    )
+    await session.execute(statement)
+    code = (
+        await session.scalars(
+            select(AccessCode).where(AccessCode.id == request_id).with_for_update()
+        )
+    ).one_or_none()
+    if (
+        code is None
+        or code.created_by_user_id != created_by_user_id
+        or code.code_digest != code_digest
+    ):
+        raise AccessCodeIssuanceConflictError(
+            "Request ID cannot be reused with this issuer or secret"
+        )
+    return CreatedAccessCode(access_code=code, raw_code=raw_code)
+
+
+async def revoke_access_code(
+    session: AsyncSession,
+    *,
+    code_id: UUID,
+    revoked_by_user_id: UUID,
+    now: datetime,
+) -> AccessCode | None:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    code = (
+        await session.scalars(
+            select(AccessCode).where(AccessCode.id == code_id).with_for_update()
+        )
+    ).one_or_none()
+    if code is None:
+        return None
+    if code.status is AccessCodeStatus.REVOKED:
+        return code
+    if code.status is not AccessCodeStatus.ACTIVE:
+        raise AccessCodeRevocationUnavailableError("Redeemed code cannot be revoked")
+    code.status = AccessCodeStatus.REVOKED
+    code.revoked_at = now
+    code.revoked_by_user_id = revoked_by_user_id
+    await session.flush()
+    return code
 
 
 async def create_access_code(

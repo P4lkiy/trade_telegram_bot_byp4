@@ -213,6 +213,59 @@ def test_order_details_keyboard_contains_actions_and_cancel_confirmation() -> No
     assert confirmation_callbacks[0] == f"admin:order-cancel-confirm:{order_id}"
 
 
+def test_shipped_order_card_offers_tracking_number() -> None:
+    order_id = UUID("00000000-0000-0000-0000-000000000040")
+    callbacks = [
+        button.callback_data
+        for row in build_order_details_keyboard(
+            order_id,
+            order_status="paid",
+            delivery_kind="postal",
+            delivery_status="shipped",
+        ).inline_keyboard
+        for button in row
+    ]
+    assert f"ad:d:t:{order_id}" in callbacks
+
+
+@pytest.mark.parametrize(
+    ("callback_data", "expected_handler"),
+    [
+        ("admin:analytics-export-current", "export_monthly_audit"),
+        ("admin:analytics-export-previous", "export_monthly_audit"),
+        ("ad:d:t:00000000-0000-0000-0000-000000000040", "request_tracking_number"),
+        ("ad:c:r:00000000-0000-0000-0000-000000000002", "request_code_revocation"),
+        ("ad:c:yes:00000000-0000-0000-0000-000000000002", "confirm_code_revocation"),
+        ("admin:delivery-list", "list_delivery_methods"),
+        ("ad:m:o:00000000-0000-0000-0000-000000000080", "open_method"),
+        (
+            "ad:m:archiveyes:00000000-0000-0000-0000-000000000080",
+            "confirm_method_archive",
+        ),
+        ("ad:m:restore:00000000-0000-0000-0000-000000000080", "restore_method"),
+    ],
+)
+def test_new_admin_buttons_reach_handlers(callback_data, expected_handler) -> None:
+    async def scenario() -> None:
+        router = create_admin_router(
+            allowed_user_ids=frozenset({123}),
+            api_gateway_client=AsyncMock(),
+            media_service_client=AsyncMock(),
+            media_max_images_per_variant=8,
+            media_max_image_bytes=8 * 1024 * 1024,
+        )
+        event = SimpleNamespace(data=callback_data)
+        for handler in router.callback_query.handlers:
+            matched, _ = await handler.check(event)
+            if matched:
+                assert handler.callback.__name__ == expected_handler
+                break
+        else:
+            pytest.fail(f"No handler for {callback_data}")
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     ("kind", "current", "expected"),
     [
