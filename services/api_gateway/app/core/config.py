@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     admin_bot_token: str
     admin_telegram_user_ids: frozenset[int]
     admin_bot_internal_api_secret: SecretStr
+    admin_bot_request_signing_secret: SecretStr | None = None
     customer_bot_internal_api_secret: SecretStr | None = None
 
     customer_webhook_secret: str
@@ -59,6 +60,7 @@ class Settings(BaseSettings):
         default=3600,
         gt=0,
     )
+    cash_only_enabled: bool = False
     payment_provider: str = "mock"
     mock_payment_webhook_secret: SecretStr
     crypto_pay_api_token: SecretStr | None = None
@@ -185,6 +187,18 @@ class Settings(BaseSettings):
                 "Admin Bot internal API secret must be at least 32 characters"
             )
 
+        return value
+
+    @field_validator("admin_bot_request_signing_secret")
+    @classmethod
+    def validate_admin_bot_request_signing_secret(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < MINIMUM_SECRET_LENGTH:
+            raise ValueError(
+                "Admin Bot request signing secret must be at least 32 characters"
+            )
         return value
 
     @field_validator("customer_bot_internal_api_secret")
@@ -365,7 +379,25 @@ class Settings(BaseSettings):
         if self.app_env == "prod" and self.redis_url is None:
             raise ValueError("REDIS_URL is required for Telegram webhook delivery")
 
-        if self.payment_provider != "crypto_pay":
+        if self.app_env == "prod" and self.admin_bot_request_signing_secret is None:
+            raise ValueError(
+                "Admin Bot request signing secret is required in production"
+            )
+
+        if self.app_env == "prod" and not self.cash_only_enabled:
+            raise ValueError("Cash-only mode must be enabled in production")
+
+        if self.admin_bot_request_signing_secret is not None and self.redis_url is None:
+            raise ValueError("REDIS_URL is required for Admin Bot request signing")
+
+        if (
+            self.admin_bot_request_signing_secret is not None
+            and self.admin_bot_request_signing_secret.get_secret_value()
+            == self.admin_bot_internal_api_secret.get_secret_value()
+        ):
+            raise ValueError("Admin Bot signing and internal API secrets must differ")
+
+        if self.cash_only_enabled or self.payment_provider != "crypto_pay":
             return self
 
         if self.crypto_pay_api_token is None:

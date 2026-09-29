@@ -63,7 +63,6 @@ import type {
   CheckoutRequest,
   CheckoutResponse,
   CurrentUser,
-  PaymentMethod,
   PreferredLanguage,
 } from './lib/types'
 import './App.css'
@@ -84,7 +83,6 @@ function createCheckoutSchema(deliveryMessage: string) {
   recipientName: z.string().trim().max(256).optional(),
   recipientPhone: z.string().trim().max(64).optional(),
   address: z.string().trim().max(2000).optional(),
-  paymentMethod: z.enum(['cash', 'crypto']),
   })
 }
 
@@ -94,7 +92,6 @@ type CheckoutValues = {
   recipientName?: string
   recipientPhone?: string
   address?: string
-  paymentMethod: PaymentMethod
 }
 
 function App() {
@@ -1181,7 +1178,7 @@ function CheckoutSheet({
     formState: { errors },
   } = useForm<CheckoutValues>({
     resolver: zodResolver(checkoutSchema),
-    defaultValues: { deliveryMethodId: '', paymentMethod: 'crypto' },
+    defaultValues: { deliveryMethodId: '' },
   })
   const deliveryMethodsQuery = useQuery({
     queryKey: ['delivery-methods'],
@@ -1241,7 +1238,7 @@ function CheckoutSheet({
 
     checkoutMutation.mutate({
       delivery_method_id: selectedDeliveryMethod.id,
-      payment_method: values.paymentMethod,
+      payment_method: 'cash',
       delivery,
     })
   }
@@ -1332,22 +1329,13 @@ function CheckoutSheet({
           <fieldset>
             <legend>{t('payment')}</legend>
             <div className="payment-list">
-              <label className="payment-option">
-                <input type="radio" value="crypto" {...register('paymentMethod')} />
-                <span><CreditCard size={19} /></span>
-                <span>
-                  <strong>{t('crypto')}</strong>
-                  <small>{t('cryptoDescription')}</small>
-                </span>
-              </label>
-              <label className="payment-option">
-                <input type="radio" value="cash" {...register('paymentMethod')} />
+              <div className="payment-option">
                 <span><LibraryBig size={19} /></span>
                 <span>
                   <strong>{t('cash')}</strong>
                   <small>{t('cashDescription')}</small>
                 </span>
-              </label>
+              </div>
             </div>
           </fieldset>
 
@@ -1383,7 +1371,6 @@ function CheckoutSheet({
 }
 
 function OrdersView({ api }: { api: StoreApi }) {
-  const queryClient = useQueryClient()
   const { formatMoney, language, orderStatus, paymentMethod, t } = useI18n()
   const formatOrderCreatedAt = (createdAt: string) =>
     new Intl.DateTimeFormat(
@@ -1393,15 +1380,6 @@ function OrdersView({ api }: { api: StoreApi }) {
   const ordersQuery = useQuery({
     queryKey: ['orders'],
     queryFn: () => api.listOrders(),
-  })
-  const paymentMutation = useMutation({
-    mutationFn: (orderId: string) => api.createOrderPayment(orderId),
-    onSuccess: (payment) => {
-      notifySuccess()
-      openExternalLink(payment.payment_url)
-      void queryClient.invalidateQueries({ queryKey: ['orders'] })
-    },
-    onError: () => notifyError(),
   })
 
   if (ordersQuery.isPending) {
@@ -1438,9 +1416,6 @@ function OrdersView({ api }: { api: StoreApi }) {
       </div>
       <div className="order-list">
         {ordersQuery.data.items.map((order) => {
-          const paymentAvailable =
-            order.payment_method === 'crypto' &&
-            (order.status === 'awaiting_payment' || order.status === 'pending_payment')
           return (
             <article className="order-row" key={order.id}>
               <div className="order-row-header">
@@ -1462,30 +1437,11 @@ function OrdersView({ api }: { api: StoreApi }) {
                   {t('trackingNumber', { number: order.delivery.tracking_number })}
                 </p>
               )}
-              {paymentAvailable && (
-                <button
-                  className="button button-primary button-wide"
-                  type="button"
-                  disabled={paymentMutation.isPending}
-                  onClick={() => paymentMutation.mutate(order.id)}
-                >
-                  {paymentMutation.isPending ? (
-                    <LoaderCircle className="spin" size={18} />
-                  ) : (
-                    <CreditCard size={18} />
-                  )}
-                  {t('goToPayment')}
-                </button>
-              )}
-              {paymentMutation.isError && (
-                <p className="form-error">{toUserMessage(paymentMutation.error, language)}</p>
-              )}
             </article>
           )
         })}
       </div>
       </section>
-      {paymentMutation.isPending && <LoadingOverlay label={t('creatingPayment')} />}
     </>
   )
 }

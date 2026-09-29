@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     admin_bot_token: SecretStr
     admin_telegram_user_ids: frozenset[int]
     admin_bot_internal_api_secret: SecretStr
+    admin_bot_request_signing_secret: SecretStr | None = None
     api_gateway_base_url: str = "http://127.0.0.1:8000"
     media_service_base_url: str = "http://127.0.0.1:8001"
     media_service_internal_api_secret: SecretStr
@@ -58,6 +59,18 @@ class Settings(BaseSettings):
 
         return value
 
+    @field_validator("admin_bot_request_signing_secret")
+    @classmethod
+    def validate_admin_bot_request_signing_secret(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError(
+                "Admin Bot request signing secret must be at least 32 characters"
+            )
+        return value
+
     @field_validator("media_service_internal_api_secret")
     @classmethod
     def validate_media_service_internal_api_secret(
@@ -75,6 +88,18 @@ class Settings(BaseSettings):
     def validate_runtime_configuration(self) -> "Settings":
         if self.app_env == "prod" and self.redis_url is None:
             raise ValueError("REDIS_URL is required in production webhook mode")
+
+        if self.app_env == "prod" and self.admin_bot_request_signing_secret is None:
+            raise ValueError(
+                "Admin Bot request signing secret is required in production"
+            )
+
+        if (
+            self.admin_bot_request_signing_secret is not None
+            and self.admin_bot_request_signing_secret.get_secret_value()
+            == self.admin_bot_internal_api_secret.get_secret_value()
+        ):
+            raise ValueError("Admin Bot signing and internal API secrets must differ")
 
         return self
 

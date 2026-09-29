@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_activated_user
+from app.api.payment_mode import require_online_payments_enabled
 from app.core.config import settings
 from app.db.models.delivery import DeliveryMethodKind, DeliveryStatus
 from app.db.models.order import OrderPaymentMethod, OrderStatus
@@ -186,6 +187,15 @@ async def checkout_current_cart(
     ],
     db_session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> CheckoutResponse:
+    if (
+        settings.cash_only_enabled
+        and payload.payment_method is not OrderPaymentMethod.CASH
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Only cash payment is available",
+        )
+
     try:
         result = await checkout_cart(
             session=db_session,
@@ -268,7 +278,10 @@ async def checkout_current_cart(
     "/{order_id}/payment",
     response_model=PaymentResponse,
     status_code=201,
-    dependencies=[Depends(create_payment_rate_limit)],
+    dependencies=[
+        Depends(require_online_payments_enabled),
+        Depends(create_payment_rate_limit),
+    ],
 )
 async def create_order_payment(
     order_id: UUID,

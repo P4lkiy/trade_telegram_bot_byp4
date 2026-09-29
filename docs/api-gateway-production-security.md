@@ -11,6 +11,8 @@ MINIAPP_ALLOWED_ADDITIONAL_ORIGINS=https://admin.example.com
 MAX_REQUEST_BODY_BYTES=262144
 RATE_LIMIT_ENABLED=true
 REDIS_URL=redis://private-redis-host:6379/0
+ADMIN_BOT_REQUEST_SIGNING_SECRET=<random-secret-at-least-32-characters>
+CASH_ONLY_ENABLED=true
 ```
 
 `ALLOWED_HOSTS` must contain the host from `PUBLIC_API_BASE_URL`. Every Mini App
@@ -18,6 +20,14 @@ origin must use HTTPS in production. Do not set either setting to `*`.
 
 Redis must be reachable only from trusted application services. The API gateway
 will refuse to start when rate limiting is enabled and Redis cannot be reached.
+Set the same `ADMIN_BOT_REQUEST_SIGNING_SECRET` in the API gateway and Admin Bot,
+but keep it separate from `ADMIN_BOT_INTERNAL_API_SECRET`. Generate it with
+`python3 -c 'import secrets; print(secrets.token_urlsafe(48))'` and never expose
+it to Mini App or logs. The Admin Bot signs each internal request; the API checks
+the signed body, administrator allowlist, timestamp and a Redis-backed one-time
+nonce. Keep both hosts' clocks synchronized. Production refuses to start without
+the signing secret or cash-only mode. Cash-only mode rejects crypto checkout and
+returns 404 from payment creation and payment webhooks.
 
 Put the gateway behind an HTTPS reverse proxy and enforce the same request-size
 limit there. For Nginx, use:

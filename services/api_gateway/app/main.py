@@ -34,9 +34,14 @@ from app.services.telegram_updates import TelegramUpdatePublisher
 async def lifespan(app: FastAPI):
     app.state.rate_limiter = None
     app.state.telegram_update_publisher = None
+    app.state.admin_request_nonce_redis = None
     redis: Redis | None = None
 
-    if settings.rate_limit_enabled or settings.app_env == "prod":
+    if (
+        settings.rate_limit_enabled
+        or settings.app_env == "prod"
+        or settings.admin_bot_request_signing_secret is not None
+    ):
         if settings.redis_url is None:
             raise RuntimeError("Telegram webhook delivery requires REDIS_URL")
 
@@ -54,6 +59,7 @@ async def lifespan(app: FastAPI):
             ) from error
 
         app.state.rate_limiter = RedisRateLimiter(redis)
+        app.state.admin_request_nonce_redis = redis
         app.state.telegram_update_publisher = TelegramUpdatePublisher(
             redis=redis,
             deduplication_ttl_seconds=settings.telegram_update_deduplication_ttl_seconds,

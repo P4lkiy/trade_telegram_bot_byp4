@@ -77,3 +77,29 @@ def test_settings_requires_redis_for_production_webhook_mode() -> None:
             admin_bot_internal_api_secret=TEST_INTERNAL_API_SECRET,
             media_service_internal_api_secret=TEST_INTERNAL_API_SECRET,
         )
+
+
+def test_settings_requires_request_signing_in_production() -> None:
+    with pytest.raises(ValidationError, match="request signing secret"):
+        Settings(
+            _env_file=None,
+            app_env="prod",
+            redis_url="redis://127.0.0.1:6380/0",
+            admin_bot_token="test-token",
+            admin_telegram_user_ids=[123],
+            admin_bot_internal_api_secret=TEST_INTERNAL_API_SECRET,
+            media_service_internal_api_secret=TEST_INTERNAL_API_SECRET,
+        )
+
+
+def test_settings_rejects_reused_admin_signing_secret() -> None:
+    with pytest.raises(ValidationError, match="must differ"):
+        Settings(
+            _env_file=None,
+            admin_bot_token="test-token",
+            admin_telegram_user_ids=[123],
+            admin_bot_internal_api_secret=TEST_INTERNAL_API_SECRET,
+            admin_bot_request_signing_secret=TEST_INTERNAL_API_SECRET,
+            media_service_internal_api_secret=TEST_INTERNAL_API_SECRET,
+            redis_url="redis://127.0.0.1:6380/0",
+        )

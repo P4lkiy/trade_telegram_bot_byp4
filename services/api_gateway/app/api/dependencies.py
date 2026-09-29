@@ -1,7 +1,7 @@
 import hmac
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import (
     APIKeyHeader,
     HTTPAuthorizationCredentials,
@@ -18,6 +18,7 @@ from app.security.session import (
     MiniAppSessionError,
     validate_miniapp_session_token,
 )
+from app.security.admin_request import verify_admin_request
 from app.services.users import get_user_by_telegram_user_id
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -93,7 +94,8 @@ async def get_current_activated_user(
     return user
 
 
-def require_admin_bot_internal_auth(
+async def require_admin_bot_internal_auth(
+    request: Request,
     provided_secret: str | None = Depends(admin_bot_internal_secret_scheme),
 ) -> None:
     expected_secret = settings.admin_bot_internal_api_secret.get_secret_value()
@@ -106,6 +108,8 @@ def require_admin_bot_internal_auth(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
         )
+
+    await verify_admin_request(request)
 
 
 def require_customer_bot_internal_auth(

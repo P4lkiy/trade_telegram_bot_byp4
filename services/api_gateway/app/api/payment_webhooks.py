@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.api.payment_mode import require_online_payments_enabled
 from app.db.models.notification import NotificationEventType
 from app.db.session import get_db_session
 from app.payment_providers.base import PaymentProviderError
@@ -71,7 +72,11 @@ class CryptoPayWebhookPayload(BaseModel):
     payload: CryptoPayInvoiceWebhookPayload
 
 
-router = APIRouter(prefix="/webhooks/payments", tags=["payment-webhooks"])
+router = APIRouter(
+    prefix="/webhooks/payments",
+    tags=["payment-webhooks"],
+    dependencies=[Depends(require_online_payments_enabled)],
+)
 
 
 def get_crypto_pay_webhook_configuration() -> tuple[str, str]:

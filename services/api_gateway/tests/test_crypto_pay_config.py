@@ -95,6 +95,8 @@ def test_settings_accepts_redis_rate_limiting_in_production(tmp_path) -> None:
         "MINIAPP_ALLOWED_ORIGIN=https://miniapp.example.com\n"
         "RATE_LIMIT_ENABLED=true\n"
         "REDIS_URL=redis://127.0.0.1:6380/0\n"
+        "ADMIN_BOT_REQUEST_SIGNING_SECRET=admin-signing-secret-1234567890123456\n"
+        "CASH_ONLY_ENABLED=true\n"
         "CUSTOMER_BOT_TOKEN=test-customer-token\n"
         "ADMIN_BOT_TOKEN=test-admin-token\n"
         "ADMIN_TELEGRAM_USER_IDS=[123456789]\n"
@@ -115,3 +117,24 @@ def test_settings_accepts_redis_rate_limiting_in_production(tmp_path) -> None:
 
     assert settings.miniapp_allowed_origins == ("https://miniapp.example.com",)
     assert settings.allowed_hosts == ("api.example.com",)
+
+
+def test_settings_rejects_reused_admin_signing_secret() -> None:
+    with pytest.raises(ValidationError, match="must differ"):
+        Settings(
+            _env_file=None,
+            customer_bot_token="test-customer-token",
+            admin_bot_token="test-admin-token",
+            admin_telegram_user_ids={123},
+            admin_bot_internal_api_secret="same-secret-12345678901234567890",
+            admin_bot_request_signing_secret="same-secret-12345678901234567890",
+            customer_webhook_secret="c" * 32,
+            admin_webhook_secret="a" * 32,
+            customer_webhook_path_secret="p" * 32,
+            admin_webhook_path_secret="q" * 32,
+            miniapp_session_secret="m" * 32,
+            mock_payment_webhook_secret="w" * 32,
+            access_code_hmac_secret="h" * 32,
+            database_url="postgresql+asyncpg://user:password@127.0.0.1/test",
+            redis_url="redis://127.0.0.1:6380/0",
+        )

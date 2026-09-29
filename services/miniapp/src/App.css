@@ -932,7 +932,7 @@ legend {
 }
 
 .payment-option {
-  grid-template-columns: auto 28px minmax(0, 1fr);
+  grid-template-columns: 28px minmax(0, 1fr);
 }
 
 .delivery-option input,
@@ -944,7 +944,7 @@ legend {
 }
 
 .delivery-icon,
-.payment-option > span:nth-child(2) {
+.payment-option > span:first-child {
   display: grid;
   width: 28px;
   height: 28px;

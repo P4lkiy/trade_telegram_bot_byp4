@@ -8,6 +8,7 @@ from app.clients.media_service import MediaServiceClient
 from app.core.config import get_settings
 from app.fsm_storage import create_fsm_storage
 from app.routers.admin import create_admin_router
+from app.security.request_signing import AdminRequestAuth
 from app.telegram_updates import TelegramUpdateConsumer
 
 
@@ -18,6 +19,13 @@ async def main() -> None:
         httpx.AsyncClient(
             base_url=settings.api_gateway_base_url,
             timeout=10.0,
+            auth=(
+                AdminRequestAuth(
+                    settings.admin_bot_request_signing_secret.get_secret_value()
+                )
+                if settings.admin_bot_request_signing_secret is not None
+                else None
+            ),
         ) as api_http_client,
         httpx.AsyncClient(
             base_url=settings.media_service_base_url,
