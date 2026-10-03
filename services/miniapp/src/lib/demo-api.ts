@@ -18,7 +18,8 @@ const products: CatalogProduct[] = [
     id: 'demo-product-1',
     slug: 'nova-pod',
     title: 'NOVA Pod',
-    description: 'Компактное устройство с магнитной зарядкой и сменными картриджами.',
+    description:
+      'Компактное устройство с магнитной зарядкой и сменными картриджами.',
     is_available: true,
     images: [],
     variants: [
@@ -137,7 +138,9 @@ export class DemoApi implements StoreApi {
     return structuredClone(this.user)
   }
 
-  async updatePreferredLanguage(language: PreferredLanguage): Promise<CurrentUser> {
+  async updatePreferredLanguage(
+    language: PreferredLanguage,
+  ): Promise<CurrentUser> {
     this.user.preferred_language = language
     return this.getCurrentUser()
   }
@@ -153,8 +156,15 @@ export class DemoApi implements StoreApi {
     return this.getCurrentUser()
   }
 
-  async listProducts(): Promise<CatalogProductsResponse> {
-    return { items: structuredClone(products), limit: 20, offset: 0 }
+  async listProducts(
+    page = { limit: 20, offset: 0 },
+  ): Promise<CatalogProductsResponse> {
+    return {
+      items: structuredClone(
+        products.slice(page.offset, page.offset + page.limit),
+      ),
+      ...page,
+    }
   }
 
   async getProduct(slug: string): Promise<CatalogProduct> {
@@ -170,12 +180,22 @@ export class DemoApi implements StoreApi {
     return structuredClone(this.cart)
   }
 
-  async setCartItemQuantity(productVariantId: string, quantity: number): Promise<Cart> {
+  async setCartItemQuantity(
+    productVariantId: string,
+    quantity: number,
+  ): Promise<Cart> {
     const product = products.find((item) =>
       item.variants.some((variant) => variant.id === productVariantId),
     )
-    const variant = product?.variants.find((item) => item.id === productVariantId)
-    if (!product || !variant || !variant.is_available || quantity > variant.available_quantity) {
+    const variant = product?.variants.find(
+      (item) => item.id === productVariantId,
+    )
+    if (
+      !product ||
+      !variant ||
+      !variant.is_available ||
+      quantity > variant.available_quantity
+    ) {
       throw new Error('Этот вариант сейчас недоступен в выбранном количестве')
     }
 
@@ -228,7 +248,10 @@ export class DemoApi implements StoreApi {
       throw new Error('Не удалось оформить заказ')
     }
 
-    const itemsTotal = this.cart.items.reduce((total, item) => total + item.line_total_amount, 0)
+    const itemsTotal = this.cart.items.reduce(
+      (total, item) => total + item.line_total_amount,
+      0,
+    )
     const orderId = crypto.randomUUID()
     const createdAt = new Date().toISOString()
     this.orders.items.unshift({

@@ -1,3 +1,5 @@
+export type HomeScreenStatus = 'unsupported' | 'unknown' | 'added' | 'missed'
+
 export interface TelegramWebApp {
   initData: string
   version?: string
@@ -5,6 +7,16 @@ export interface TelegramWebApp {
   ready: () => void
   expand: () => void
   requestFullscreen?: () => void
+  addToHomeScreen?: () => void
+  checkHomeScreenStatus?: (callback: (status: HomeScreenStatus) => void) => void
+  onEvent?: (
+    event: 'homeScreenAdded' | 'activated',
+    callback: () => void,
+  ) => void
+  offEvent?: (
+    event: 'homeScreenAdded' | 'activated',
+    callback: () => void,
+  ) => void
   setHeaderColor?: (color: string) => void
   setBackgroundColor?: (color: string) => void
   setBottomBarColor?: (color: string) => void
@@ -43,12 +55,12 @@ export function initializeTelegramWebApp(): TelegramWebApp | null {
   webApp?.expand()
 
   if (webApp && supportsTelegramVersion(webApp.version, 6, 1)) {
-    webApp.setHeaderColor?.('#ffffff')
-    webApp.setBackgroundColor?.('#f4f5f7')
+    webApp.setHeaderColor?.('#302447')
+    webApp.setBackgroundColor?.('#faf9fc')
   }
 
   if (webApp && supportsTelegramVersion(webApp.version, 7, 10)) {
-    webApp.setBottomBarColor?.('#ffffff')
+    webApp.setBottomBarColor?.('#faf9fc')
   }
 
   if (
@@ -90,12 +102,26 @@ function supportsHapticFeedback(version: string | undefined): boolean {
 
 export function supportsTelegramSettingsButton(): boolean {
   const webApp = window.Telegram?.WebApp
-  return Boolean(webApp?.SettingsButton && supportsTelegramVersion(webApp.version, 7, 0))
+  return Boolean(
+    webApp?.SettingsButton && supportsTelegramVersion(webApp.version, 7, 0),
+  )
+}
+
+export function supportsTelegramHomeScreen(): boolean {
+  const webApp = window.Telegram?.WebApp
+  return Boolean(
+    webApp?.initData &&
+    webApp.addToHomeScreen &&
+    webApp.checkHomeScreenStatus &&
+    supportsTelegramVersion(webApp.version, 8, 0),
+  )
 }
 
 export function supportsTelegramBackButton(): boolean {
   const webApp = window.Telegram?.WebApp
-  return Boolean(webApp?.BackButton && supportsTelegramVersion(webApp.version, 6, 1))
+  return Boolean(
+    webApp?.BackButton && supportsTelegramVersion(webApp.version, 6, 1),
+  )
 }
 
 export function setupTelegramBackButton(onClick: () => void): () => void {
@@ -138,7 +164,9 @@ function supportsTelegramVersion(
   }
 
   const [major, minor = 0] = version.split('.').map(Number)
-  return major > requiredMajor || (major === requiredMajor && minor >= requiredMinor)
+  return (
+    major > requiredMajor || (major === requiredMajor && minor >= requiredMinor)
+  )
 }
 
 export function openExternalLink(url: string): void {

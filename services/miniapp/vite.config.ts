@@ -4,6 +4,19 @@ import { defineConfig, loadEnv } from 'vite'
 
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url))
 
+const miniappApiPaths = [
+  'health',
+  'auth/telegram-miniapp',
+  'me(?:/(?:preferred-language|notification-preferences))?',
+  'access-codes/redeem',
+  'catalog/products(?:/[a-zA-Z0-9_-]+)?',
+  'cart(?:/items/[a-fA-F0-9-]+)?',
+  'delivery-methods',
+  'orders(?:/checkout)?',
+]
+const miniappApiPattern = `^/api/(?:${miniappApiPaths.join('|')})(?=\\?|$)`
+const miniappApiMatcher = new RegExp(miniappApiPattern)
+
 function publicUrl(value: string | undefined, name: string): string {
   if (!value?.trim()) return ''
 
@@ -26,9 +39,30 @@ export default defineConfig(({ mode }) => {
     'MINIAPP_SUPPORT_URL',
     'MINIAPP_FEEDBACK_URL',
   ])
+  const miniappUrl = publicUrl(
+    loadEnv(mode, projectRoot, 'CUSTOMER_MINIAPP_URL').CUSTOMER_MINIAPP_URL,
+    'CUSTOMER_MINIAPP_URL',
+  )
 
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      {
+        name: 'miniapp-api-boundary',
+        configureServer(server) {
+          server.middlewares.use((request, response, next) => {
+            const path = request.url ?? ''
+            if (path.startsWith('/api/') && !miniappApiMatcher.test(path)) {
+              response.statusCode = 404
+              response.setHeader('Content-Type', 'text/plain')
+              response.end('Not found')
+              return
+            }
+            next()
+          })
+        },
+      },
+    ],
     define: {
       'import.meta.env.VITE_SUPPORT_URL': JSON.stringify(
         publicUrl(links.MINIAPP_SUPPORT_URL, 'MINIAPP_SUPPORT_URL'),
@@ -38,8 +72,9 @@ export default defineConfig(({ mode }) => {
       ),
     },
     server: {
+      allowedHosts: miniappUrl ? [new URL(miniappUrl).hostname] : [],
       proxy: {
-        '/api': {
+        [miniappApiPattern]: {
           target: 'http://127.0.0.1:8000',
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/api/, ''),

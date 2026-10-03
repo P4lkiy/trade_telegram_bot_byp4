@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8160C4"/><stop offset="0.48" stop-color="#503589"/><stop offset="1" stop-color="#2D234E"/></linearGradient>
+  <radialGradient id="glow" cx="26%" cy="18%" r="74%"><stop offset="0" stop-color="#B9A4E4" stop-opacity="0.50"/><stop offset="1" stop-color="#B9A4E4" stop-opacity="0"/></radialGradient>
+  <radialGradient id="mintGlow" cx="88%" cy="80%" r="55%"><stop offset="0" stop-color="#71D3AF" stop-opacity="0.22"/><stop offset="1" stop-color="#71D3AF" stop-opacity="0"/></radialGradient>
+  <linearGradient id="left" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E8DFF9"/></linearGradient>
+  <linearGradient id="right" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#B9F0DB"/><stop offset="1" stop-color="#70D3B3"/></linearGradient>
+  <filter id="depth" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="16"/></filter>
+</defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<rect width="1024" height="1024" fill="url(#glow)"/>
+<rect width="1024" height="1024" fill="url(#mintGlow)"/>
+<g transform="translate(5 20) scale(4.85)" opacity="0.25" filter="url(#depth)">
+  <path d="M42 45 C64 93 88 143 104 169" fill="none" stroke="#130E2A" stroke-width="31" stroke-linecap="round"/>
+  <path d="M167 45 C146 92 124 142 105 169" fill="none" stroke="#130E2A" stroke-width="31" stroke-linecap="round"/>
+</g>
+<g transform="translate(5 20) scale(4.85)">
+  <path d="M42 45 C64 93 88 143 104 169" fill="none" stroke="url(#left)" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M167 45 C146 92 124 142 105 169" fill="none" stroke="url(#right)" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>

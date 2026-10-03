@@ -3,9 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
+  Banknote,
   Bell,
   BadgeCheck,
-  LibraryBig,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -14,29 +15,53 @@ import {
   CreditCard,
   ExternalLink,
   Headphones,
+  House,
   Languages,
+  ArrowDownWideNarrow,
+  LayoutGrid,
   LoaderCircle,
   LockKeyhole,
   MapPin,
+  Maximize2,
+  Minus,
   MessageSquareText,
   Package,
   Plus,
   ReceiptText,
   RefreshCw,
   Settings,
+  Search,
   ShieldCheck,
   ShoppingBag,
-  BookOpen,
   Trash2,
   Truck,
   UserRound,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { ApiClient, ApiError, type StoreApi } from './lib/api'
 import { DemoApi } from './lib/demo-api'
+import { HomeScreenShortcut } from './components/HomeScreenShortcut'
+import { ViewErrorBoundary } from './components/ViewErrorBoundary'
+import {
+  filterCatalogProducts,
+  getProductImage,
+  getProductPrice,
+  type CatalogAvailability,
+  type CatalogSort,
+} from './lib/catalog-utils'
+import { useCatalog } from './lib/use-catalog'
 import {
   fallbackTranslator,
   I18nProvider,
@@ -66,8 +91,11 @@ import type {
   PreferredLanguage,
 } from './lib/types'
 import './App.css'
+import { Brand } from './components/Brand'
 
-type View = 'catalog' | 'cart' | 'orders'
+const PhotoViewer = lazy(() => import('./components/PhotoViewer'))
+
+type View = 'home' | 'catalog' | 'cart' | 'orders'
 type SettingsView = 'menu' | 'account' | 'language' | 'notifications'
 type BootState = 'initializing' | 'ready' | 'telegram-required' | 'failed'
 
@@ -79,10 +107,10 @@ function createAccessCodeSchema(message: string) {
 
 function createCheckoutSchema(deliveryMessage: string) {
   return z.object({
-  deliveryMethodId: z.string().min(1, deliveryMessage),
-  recipientName: z.string().trim().max(256).optional(),
-  recipientPhone: z.string().trim().max(64).optional(),
-  address: z.string().trim().max(2000).optional(),
+    deliveryMethodId: z.string().min(1, deliveryMessage),
+    recipientName: z.string().trim().max(256).optional(),
+    recipientPhone: z.string().trim().max(64).optional(),
+    address: z.string().trim().max(2000).optional(),
   })
 }
 
@@ -95,7 +123,8 @@ type CheckoutValues = {
 }
 
 function App() {
-  const isPreview = import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === 'true'
+  const isPreview =
+    import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === 'true'
   const api = useMemo<StoreApi>(
     () => (isPreview ? new DemoApi() : new ApiClient()),
     [isPreview],
@@ -184,7 +213,10 @@ function App() {
       <StatusScreen
         icon={<AlertTriangle size={28} />}
         title={bootstrapTranslator.t('profileFailed')}
-        description={toUserMessage(userQuery.error, bootstrapTranslator.language)}
+        description={toUserMessage(
+          userQuery.error,
+          bootstrapTranslator.language,
+        )}
         actionLabel={bootstrapTranslator.t('retry')}
         onAction={() => void userQuery.refetch()}
       />
@@ -261,7 +293,10 @@ function AccessCodeScreen({
   onUserUpdated: () => void
 }) {
   const { t, language } = useI18n()
-  const accessCodeSchema = useMemo(() => createAccessCodeSchema(t('invalidAccessCode')), [t])
+  const accessCodeSchema = useMemo(
+    () => createAccessCodeSchema(t('invalidAccessCode')),
+    [t],
+  )
   const {
     register,
     handleSubmit,
@@ -290,10 +325,11 @@ function AccessCodeScreen({
   return (
     <>
       <main className="access-page">
+        <Brand className="entry-brand" />
         <div className="access-mark" aria-hidden="true">
           <LockKeyhole size={28} />
         </div>
-        <p className="eyebrow">MARKJANE</p>
+        <p className="eyebrow">VEYRO</p>
         <h1>{t('accessCode')}</h1>
         <p className="supporting-copy">{t('accessCodeDescription')}</p>
         <form className="access-form" onSubmit={handleSubmit(onSubmit)}>
@@ -323,7 +359,9 @@ function AccessCodeScreen({
           </button>
         </form>
       </main>
-      {redeemMutation.isPending && <LoadingOverlay label={t('activatingAccess')} />}
+      {redeemMutation.isPending && (
+        <LoadingOverlay label={t('activatingAccess')} />
+      )}
     </>
   )
 }
@@ -339,8 +377,10 @@ function Storefront({
 }) {
   const queryClient = useQueryClient()
   const { language, t } = useI18n()
-  const [view, setView] = useState<View>('catalog')
-  const [selectedProduct, setSelectedProduct] = useState<CatalogProduct | null>(null)
+  const [view, setView] = useState<View>('home')
+  const [selectedProduct, setSelectedProduct] = useState<CatalogProduct | null>(
+    null,
+  )
   const [isCheckoutOpen, setCheckoutOpen] = useState(false)
   const [isSettingsOpen, setSettingsOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -352,8 +392,13 @@ function Storefront({
   })
   const cart = cartQuery.data ?? { cart_id: null, items: [] }
   const updateCartMutation = useMutation({
-    mutationFn: ({ variantId, quantity }: { variantId: string; quantity: number }) =>
-      api.setCartItemQuantity(variantId, quantity),
+    mutationFn: ({
+      variantId,
+      quantity,
+    }: {
+      variantId: string
+      quantity: number
+    }) => api.setCartItemQuantity(variantId, quantity),
     onSuccess: (nextCart) => {
       queryClient.setQueryData(['cart'], nextCart)
       notifySuccess()
@@ -369,6 +414,11 @@ function Storefront({
     onError: () => notifyError(),
   })
   const cartQuantity = cart.items.reduce((sum, item) => sum + item.quantity, 0)
+
+  const changeView = (nextView: View) => {
+    setView(nextView)
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  }
 
   useEffect(() => {
     if (!hasNativeSettingsButton) {
@@ -386,92 +436,129 @@ function Storefront({
     void queryClient.invalidateQueries({ queryKey: ['cart'] })
     void queryClient.invalidateQueries({ queryKey: ['orders'] })
     setCheckoutOpen(false)
-    setView('orders')
+    changeView('orders')
     setNotice(t('order', { id: shortId(order.id) }) + ' ' + t('pendingReview'))
     notifySuccess()
   }
 
-  return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand-block">
-          <p className="brand">
-            <BookOpen size={17} aria-hidden="true" />
-            <span>MARKJANE</span>
-          </p>
-          <p className="greeting">
-            {firstName ? t('greeting', { name: firstName }) : t('personalShop')}
-          </p>
-        </div>
-        {!hasNativeSettingsButton && (
-          <div className="topbar-actions">
-            <button
-              className="icon-button"
-              type="button"
-              title={t('settings')}
-              aria-label={t('settings')}
-              onClick={openSettings}
-            >
-              <Settings size={20} />
-            </button>
-          </div>
-        )}
-      </header>
-
-      {notice && (
-        <div className="notice" role="status">
-          <BadgeCheck size={18} />
-          <span>{notice}</span>
+  const storeHeader = (
+    <header className="topbar">
+      <div className="brand-block">
+        <Brand light />
+        <p className="greeting">
+          {firstName ? t('greeting', { name: firstName }) : t('personalShop')}
+        </p>
+      </div>
+      {!hasNativeSettingsButton && (
+        <div className="topbar-actions">
           <button
+            className="icon-button"
             type="button"
-            className="notice-dismiss"
-            title={t('closeNotice')}
-            aria-label={t('closeNotice')}
-            onClick={() => setNotice(null)}
+            title={t('settings')}
+            aria-label={t('settings')}
+            onClick={openSettings}
           >
-            <X size={16} />
+            <Settings size={20} />
           </button>
         </div>
       )}
+    </header>
+  )
 
-      <main className="content">
-        {view === 'catalog' && (
-          <CatalogView api={api} cart={cart} onSelectProduct={setSelectedProduct} />
-        )}
-        {view === 'cart' && (
-          <CartView
-            cart={cart}
-            isLoading={cartQuery.isPending}
-            isUpdating={updateCartMutation.isPending}
-            isClearing={clearCartMutation.isPending}
-            error={cartQuery.isError ? toUserMessage(cartQuery.error, language) : null}
-            onSetQuantity={setItemQuantity}
-            onClear={() => clearCartMutation.mutate()}
-            onCheckout={() => setCheckoutOpen(true)}
-          />
-        )}
-        {view === 'orders' && <OrdersView api={api} />}
-      </main>
+  const storeNotice = notice && (
+    <div className="notice" role="status">
+      <BadgeCheck size={18} />
+      <span>{notice}</span>
+      <button
+        type="button"
+        className="notice-dismiss"
+        title={t('closeNotice')}
+        aria-label={t('closeNotice')}
+        onClick={() => setNotice(null)}
+      >
+        <X size={16} />
+      </button>
+    </div>
+  )
 
-      <nav className="tabbar" aria-label={t('catalog') + ', ' + t('cart') + ', ' + t('orders')}>
+  return (
+    <div className={'app-shell' + (view === 'home' ? ' home-shell' : '')}>
+      {view === 'home' ? (
+        <CollectionBanner onOpenCatalog={() => changeView('catalog')}>
+          {storeHeader}
+          {storeNotice}
+        </CollectionBanner>
+      ) : (
+        storeHeader
+      )}
+
+      {view !== 'home' && storeNotice}
+
+      {view !== 'home' && (
+        <main className="content">
+          {view === 'catalog' && (
+            <CatalogView
+              api={api}
+              cart={cart}
+              onSelectProduct={setSelectedProduct}
+            />
+          )}
+          {view === 'cart' && (
+            <CartView
+              cart={cart}
+              isLoading={cartQuery.isPending}
+              isUpdating={updateCartMutation.isPending}
+              isClearing={clearCartMutation.isPending}
+              error={
+                cartQuery.isError
+                  ? toUserMessage(cartQuery.error, language)
+                  : null
+              }
+              onSetQuantity={setItemQuantity}
+              onClear={() => clearCartMutation.mutate()}
+              onCheckout={() => setCheckoutOpen(true)}
+            />
+          )}
+          {view === 'orders' && <OrdersView api={api} />}
+        </main>
+      )}
+
+      <nav
+        className="tabbar"
+        aria-label={
+          t('home') +
+          ', ' +
+          t('catalog') +
+          ', ' +
+          t('cart') +
+          ', ' +
+          t('orders')
+        }
+      >
         <TabButton
-          icon={<Package size={20} />}
-          label={t('catalog')}
-          active={view === 'catalog'}
-          onClick={() => setView('catalog')}
+          icon={<House size={22} />}
+          label={t('home')}
+          active={view === 'home'}
+          onClick={() => changeView('home')}
         />
         <TabButton
-          icon={<ShoppingBag size={20} />}
+          icon={<LayoutGrid size={22} />}
+          label={t('catalog')}
+          active={view === 'catalog'}
+          onClick={() => changeView('catalog')}
+        />
+        <TabButton
+          icon={<ShoppingBag size={22} />}
           label={t('cart')}
           active={view === 'cart'}
-          onClick={() => setView('cart')}
+          onClick={() => changeView('cart')}
           badge={cartQuantity}
         />
         <TabButton
-          icon={<ReceiptText size={20} />}
+          icon={<ReceiptText size={22} />}
           label={t('orders')}
           active={view === 'orders'}
-          onClick={() => setView('orders')}
+          onClick={() => changeView('orders')}
         />
       </nav>
 
@@ -505,10 +592,45 @@ function Storefront({
       )}
       {(updateCartMutation.isPending || clearCartMutation.isPending) && (
         <LoadingOverlay
-          label={t(updateCartMutation.isPending ? 'updatingCart' : 'clearingCart')}
+          label={t(
+            updateCartMutation.isPending ? 'updatingCart' : 'clearingCart',
+          )}
         />
       )}
     </div>
+  )
+}
+
+function CollectionBanner({
+  children,
+  onOpenCatalog,
+}: {
+  children: ReactNode
+  onOpenCatalog: () => void
+}) {
+  const { t } = useI18n()
+
+  return (
+    <main className="collection-banner" aria-label={t('home')}>
+      {children}
+      <div className="collection-body">
+        <div className="collection-copy">
+          <p className="collection-eyebrow">VEYRO / {t('collection')}</p>
+          <h1>{t('collection')}</h1>
+          <p className="collection-description">{t('collectionDescription')}</p>
+          <button
+            className="button collection-button"
+            type="button"
+            onClick={onOpenCatalog}
+          >
+            <span>{t('browseCatalog')}</span>
+            <span className="collection-button-icon">
+              <ArrowRight size={20} />
+            </span>
+          </button>
+        </div>
+      </div>
+    </main>
   )
 }
 
@@ -528,16 +650,20 @@ function SettingsSheet({
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const language = user.preferred_language
   const languageLabel =
-    languageOptions.find((option) => option.code === language)?.label ?? language.toUpperCase()
+    languageOptions.find((option) => option.code === language)?.label ??
+    language.toUpperCase()
   const supportUrl = import.meta.env.VITE_SUPPORT_URL?.trim() || null
   const feedbackUrl = import.meta.env.VITE_FEEDBACK_URL?.trim() || null
   const hasNativeBackButton = supportsTelegramBackButton()
   const updateLanguageMutation = useMutation({
-    mutationFn: (nextLanguage: PreferredLanguage) => api.updatePreferredLanguage(nextLanguage),
+    mutationFn: (nextLanguage: PreferredLanguage) =>
+      api.updatePreferredLanguage(nextLanguage),
     onSuccess: (updatedUser) => {
       onUpdated(updatedUser)
       setView('account')
-      setStatusMessage(fallbackTranslator(updatedUser.preferred_language).t('languageSaved'))
+      setStatusMessage(
+        fallbackTranslator(updatedUser.preferred_language).t('languageSaved'),
+      )
       notifySuccess()
     },
     onError: notifyError,
@@ -547,7 +673,9 @@ function SettingsSheet({
     onSuccess: (updatedUser) => {
       onUpdated(updatedUser)
       setStatusMessage(
-        fallbackTranslator(updatedUser.preferred_language).t('notificationsSaved'),
+        fallbackTranslator(updatedUser.preferred_language).t(
+          'notificationsSaved',
+        ),
       )
       notifySuccess()
     },
@@ -575,7 +703,10 @@ function SettingsSheet({
     return setupTelegramBackButton(view === 'menu' ? onClose : goBack)
   }, [goBack, hasNativeBackButton, onClose, view])
 
-  const openConfiguredLink = (url: string | null, unavailableMessage: string) => {
+  const openConfiguredLink = (
+    url: string | null,
+    unavailableMessage: string,
+  ) => {
     setStatusMessage(null)
     if (!url) {
       setStatusMessage(unavailableMessage)
@@ -610,7 +741,7 @@ function SettingsSheet({
                 <ChevronLeft size={22} />
               </button>
             )}
-            <h1>{title}</h1>
+            <Brand light />
             {hasNativeBackButton ? (
               <span className="settings-header-spacer" aria-hidden="true" />
             ) : (
@@ -626,6 +757,7 @@ function SettingsSheet({
             )}
           </div>
           <div className="sheet-content settings-content">
+            <h1 className="settings-page-title">{title}</h1>
             {view === 'menu' && (
               <>
                 <SettingsGroup title={t('accountSection')}>
@@ -641,6 +773,7 @@ function SettingsSheet({
                     description={t('notificationsDescription')}
                     onClick={() => setView('notifications')}
                   />
+                  <HomeScreenShortcut />
                 </SettingsGroup>
                 <SettingsGroup title={t('helpSection')}>
                   <SettingsMenuRow
@@ -648,14 +781,18 @@ function SettingsSheet({
                     title={t('support')}
                     description={t('supportDescription')}
                     external
-                    onClick={() => openConfiguredLink(supportUrl, t('supportUnavailable'))}
+                    onClick={() =>
+                      openConfiguredLink(supportUrl, t('supportUnavailable'))
+                    }
                   />
                   <SettingsMenuRow
                     icon={<MessageSquareText size={21} />}
                     title={t('feedback')}
                     description={t('feedbackDescription')}
                     external
-                    onClick={() => openConfiguredLink(feedbackUrl, t('feedbackUnavailable'))}
+                    onClick={() =>
+                      openConfiguredLink(feedbackUrl, t('feedbackUnavailable'))
+                    }
                   />
                 </SettingsGroup>
               </>
@@ -675,7 +812,9 @@ function SettingsSheet({
 
             {view === 'language' && (
               <div className="settings-page">
-                <p className="settings-page-description">{t('interfaceLanguageDescription')}</p>
+                <p className="settings-page-description">
+                  {t('interfaceLanguageDescription')}
+                </p>
                 <div className="settings-list language-list">
                   {languageOptions.map((option) => (
                     <button
@@ -685,7 +824,10 @@ function SettingsSheet({
                       }
                       type="button"
                       key={option.code}
-                      disabled={updateLanguageMutation.isPending || option.code === language}
+                      disabled={
+                        updateLanguageMutation.isPending ||
+                        option.code === language
+                      }
                       onClick={() => updateLanguageMutation.mutate(option.code)}
                     >
                       <span>{option.label}</span>
@@ -719,7 +861,9 @@ function SettingsSheet({
                         type="checkbox"
                         checked={user.order_notifications_enabled}
                         onChange={(event) =>
-                          updateNotificationsMutation.mutate(event.target.checked)
+                          updateNotificationsMutation.mutate(
+                            event.target.checked,
+                          )
                         }
                       />
                       <span className="toggle-control" aria-hidden="true">
@@ -736,16 +880,26 @@ function SettingsSheet({
               </SettingsGroup>
             )}
 
-            {statusMessage && <p className="settings-status">{statusMessage}</p>}
+            {statusMessage && (
+              <p className="settings-status">{statusMessage}</p>
+            )}
           </div>
         </section>
       </div>
-      {updateLanguageMutation.isPending && <LoadingOverlay label={t('savingLanguage')} />}
+      {updateLanguageMutation.isPending && (
+        <LoadingOverlay label={t('savingLanguage')} />
+      )}
     </>
   )
 }
 
-function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+function SettingsGroup({
+  title,
+  children,
+}: {
+  title: string
+  children: ReactNode
+}) {
   return (
     <section className="settings-group">
       <p className="settings-group-title">{title}</p>
@@ -792,32 +946,49 @@ function CatalogView({
   onSelectProduct: (product: CatalogProduct) => void
 }) {
   const { language, t } = useI18n()
-  const catalogQuery = useQuery({
-    queryKey: ['catalog-products'],
-    queryFn: () => api.listProducts(),
-  })
+  const catalogQuery = useCatalog(api)
+  const [search, setSearch] = useState('')
+  const [availability, setAvailability] = useState<CatalogAvailability>('all')
+  const [sort, setSort] = useState<CatalogSort>('default')
+  const products = useMemo(
+    () => catalogQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [catalogQuery.data],
+  )
+  const filtered = useMemo(
+    () => filterCatalogProducts(products, search, availability, sort, language),
+    [products, search, availability, sort, language],
+  )
+  const filtering = Boolean(
+    search.trim() || availability !== 'all' || sort !== 'default',
+  )
+  const {
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+  } = catalogQuery
 
-  if (catalogQuery.isPending) {
-    return <LoadingBlock label={t('loadingCatalog')} />
-  }
+  useEffect(() => {
+    if (
+      filtering &&
+      hasNextPage &&
+      !isFetchingNextPage &&
+      !isFetchNextPageError
+    ) {
+      void fetchNextPage()
+    }
+  }, [
+    filtering,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+  ])
 
-  if (catalogQuery.isError) {
-    return (
-      <InlineError
-        message={toUserMessage(catalogQuery.error, language)}
-        onRetry={() => void catalogQuery.refetch()}
-      />
-    )
-  }
-
-  if (catalogQuery.data.items.length === 0) {
-    return (
-      <EmptyState
-        icon={<Package size={26} />}
-        title={t('catalogEmpty')}
-        description={t('catalogEmptyDescription')}
-      />
-    )
+  const clearFilters = () => {
+    setSearch('')
+    setAvailability('all')
+    setSort('default')
   }
 
   const cartQuantities = new Map(
@@ -825,16 +996,121 @@ function CatalogView({
   )
 
   return (
-    <section>
-      <div className="section-heading">
+    <section className="catalog-view">
+      <div className="section-heading catalog-heading" id="catalog-products">
         <div>
-          <p className="eyebrow">{t('catalog')}</p>
-          <h1>{t('devices')}</h1>
+          <h2>{t('allProducts')}</h2>
         </div>
-        <span className="catalog-count">{catalogQuery.data.items.length}</span>
+        {catalogQuery.data && (
+          <span className="catalog-count">{filtered.length}</span>
+        )}
       </div>
+      <div className="catalog-tools">
+        <div className="catalog-search">
+          <Search size={19} aria-hidden="true" />
+          <input
+            type="search"
+            value={search}
+            placeholder={t('searchProducts')}
+            aria-label={t('searchProducts')}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          {search && (
+            <button
+              className="catalog-search-clear"
+              type="button"
+              title={t('clearSearch')}
+              aria-label={t('clearSearch')}
+              onClick={() => setSearch('')}
+            >
+              <X size={18} />
+            </button>
+          )}
+        </div>
+        <div className="catalog-filter-row">
+          <div
+            className="catalog-stock-filter"
+            role="group"
+            aria-label={t('availabilityFilter')}
+          >
+            {(['all', 'available', 'unavailable'] as const).map((value) => (
+              <button
+                type="button"
+                key={value}
+                aria-pressed={availability === value}
+                onClick={() => setAvailability(value)}
+              >
+                {t(
+                  value === 'all'
+                    ? 'allFilter'
+                    : value === 'available'
+                      ? 'inStock'
+                      : 'outOfStock',
+                )}
+              </button>
+            ))}
+          </div>
+          <label className="catalog-sort">
+            <ArrowDownWideNarrow size={18} aria-hidden="true" />
+            <select
+              aria-label={t('sortProducts')}
+              value={sort}
+              onChange={(event) => setSort(event.target.value as CatalogSort)}
+            >
+              <option value="default">{t('sortDefault')}</option>
+              <option value="price-asc">{t('sortPriceAsc')}</option>
+              <option value="price-desc">{t('sortPriceDesc')}</option>
+              <option value="name">{t('sortName')}</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      {catalogQuery.isPending && <LoadingBlock label={t('loadingCatalog')} />}
+      {(catalogQuery.isError || isFetchNextPageError) && (
+        <InlineError
+          message={toUserMessage(catalogQuery.error, language)}
+          onRetry={() =>
+            void (isFetchNextPageError
+              ? fetchNextPage()
+              : catalogQuery.refetch())
+          }
+        />
+      )}
+      {catalogQuery.data && products.length === 0 && (
+        <EmptyState
+          icon={<Package size={26} />}
+          title={t('catalogEmpty')}
+          description={t('catalogEmptyDescription')}
+        />
+      )}
+      {products.length > 0 &&
+        filtered.length === 0 &&
+        !hasNextPage &&
+        !catalogQuery.isError && (
+          <div className="catalog-no-results">
+            <EmptyState
+              icon={<Search size={26} />}
+              title={t('noSearchResults')}
+              description={t('noSearchResultsDescription')}
+            />
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={clearFilters}
+            >
+              <RefreshCw size={16} />
+              {t('resetFilters')}
+            </button>
+          </div>
+        )}
+      {filtering && isFetchingNextPage && (
+        <p className="catalog-loading" role="status">
+          <LoaderCircle size={16} className="spin" />
+          {t('loadingCatalog')}
+        </p>
+      )}
       <div className="product-grid">
-        {catalogQuery.data.items.map((product) => (
+        {filtered.map((product) => (
           <ProductCard
             key={product.id}
             product={product}
@@ -843,6 +1119,21 @@ function CatalogView({
           />
         ))}
       </div>
+      {hasNextPage && !isFetchNextPageError && !filtering && (
+        <button
+          className="button button-secondary catalog-load-more"
+          type="button"
+          disabled={isFetchingNextPage}
+          onClick={() => void fetchNextPage()}
+        >
+          {isFetchingNextPage ? (
+            <LoaderCircle size={18} className="spin" />
+          ) : (
+            <Plus size={18} />
+          )}
+          {t('loadMoreProducts')}
+        </button>
+      )}
     </section>
   )
 }
@@ -857,32 +1148,65 @@ function ProductCard({
   onClick: () => void
 }) {
   const { formatMoney, t, variants } = useI18n()
-  const purchasableVariants = product.variants.filter((variant) => variant.is_available)
-  const price = Math.min(...product.variants.map((variant) => variant.price_amount))
-  const currency = product.variants[0]?.currency ?? 'EUR'
+  const price = getProductPrice(product)
   const inCart = product.variants.reduce(
     (quantity, variant) => quantity + (cartQuantities.get(variant.id) ?? 0),
     0,
   )
-  const image = product.images[0]?.image_url ?? product.variants[0]?.images[0]?.image_url
+  const image = getProductImage(product)
 
   return (
-    <button className="product-card" type="button" onClick={onClick}>
-      <ProductImage src={image} alt={product.title} />
+    <button
+      className="product-card"
+      type="button"
+      onClick={onClick}
+      disabled={!product.variants.length}
+    >
+      <ProductImage src={image} alt={product.title} loading="lazy" />
       <div className="product-card-body">
         <div className="product-card-topline">
-          <span className={product.is_available ? 'availability available' : 'availability'}>
+          <span
+            className={
+              product.is_available ? 'availability available' : 'availability'
+            }
+          >
             {product.is_available ? t('inStock') : t('outOfStock')}
           </span>
-          {inCart > 0 && <span className="in-cart">{t('inCart', { quantity: inCart })}</span>}
+          {inCart > 0 && (
+            <span className="in-cart">{t('inCart', { quantity: inCart })}</span>
+          )}
         </div>
         <h2>{product.title}</h2>
         <p className="product-meta">
-          {purchasableVariants.length > 0
-            ? String(purchasableVariants.length) + ' ' + variants(purchasableVariants.length)
+          {product.variants.length > 0
+            ? String(product.variants.length) +
+              ' ' +
+              variants(product.variants.length)
             : t('unavailable')}
         </p>
-        <strong>{formatMoney(price, currency)}</strong>
+        <p className="product-variant-preview">
+          {product.variants
+            .slice(0, 2)
+            .map((variant) => variant.title)
+            .join(' · ')}
+          {product.variants.length > 2
+            ? ` +${product.variants.length - 2}`
+            : ''}
+        </p>
+        <div className="product-card-bottom">
+          <strong>
+            {price
+              ? price.isRange
+                ? t('fromPrice', {
+                    price: formatMoney(price.amount, price.currency),
+                  })
+                : formatMoney(price.amount, price.currency)
+              : t('unavailable')}
+          </strong>
+          <span className="product-card-arrow" aria-hidden="true">
+            <ArrowRight size={18} />
+          </span>
+        </div>
       </div>
     </button>
   )
@@ -903,19 +1227,23 @@ function ProductSheet({
 }) {
   const { formatMoney, t } = useI18n()
   const initialVariant =
-    product.variants.find((variant) => variant.is_available) ?? product.variants[0]
-  const [selectedVariantId, setSelectedVariantId] = useState(initialVariant?.id ?? '')
-  const [selectedImageIndex, setSelectedImageIndex] = useState(0)
+    product.variants.find((variant) => variant.is_available) ??
+    product.variants[0]
+  const [selectedVariantId, setSelectedVariantId] = useState(
+    initialVariant?.id ?? '',
+  )
   const selectedVariant =
-    product.variants.find((variant) => variant.id === selectedVariantId) ?? initialVariant
+    product.variants.find((variant) => variant.id === selectedVariantId) ??
+    initialVariant
   const cartQuantity =
-    cart.items.find((item) => item.product_variant_id === selectedVariant?.id)?.quantity ?? 0
-  const variantImageUrls = selectedVariant?.images.map((image) => image.image_url) ?? []
+    cart.items.find((item) => item.product_variant_id === selectedVariant?.id)
+      ?.quantity ?? 0
+  const variantImageUrls =
+    selectedVariant?.images.map((image) => image.image_url) ?? []
   const imageUrls =
     variantImageUrls.length > 0
       ? variantImageUrls
       : product.images.map((image) => image.image_url)
-  const image = imageUrls[selectedImageIndex] ?? imageUrls[0]
   const nextQuantity = cartQuantity > 0 ? cartQuantity + 1 : 1
 
   if (!selectedVariant) {
@@ -932,15 +1260,8 @@ function ProductSheet({
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="sheet-header">
-          <button
-            className="icon-button"
-            type="button"
-            title={t('back')}
-            aria-label={t('back')}
-            onClick={onClose}
-          >
-            <ArrowLeft size={20} />
-          </button>
+          <span className="sheet-header-spacer" aria-hidden="true" />
+          <Brand light />
           <button
             className="icon-button"
             type="button"
@@ -951,59 +1272,54 @@ function ProductSheet({
             <X size={20} />
           </button>
         </div>
-        <div className="product-gallery">
-          <ProductImage src={image} alt={product.title} large />
-          {imageUrls.length > 1 && (
-            <div className="product-image-thumbnails" aria-label={product.title}>
-              {imageUrls.map((imageUrl, index) => (
-                <button
-                  className={
-                    'product-image-thumbnail' +
-                    (index === selectedImageIndex ? ' selected' : '')
-                  }
-                  type="button"
-                  key={imageUrl + '-' + String(index)}
-                  aria-label={product.title + ' ' + String(index + 1)}
-                  aria-pressed={index === selectedImageIndex}
-                  onClick={() => setSelectedImageIndex(index)}
-                >
-                  <img src={imageUrl} alt="" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <ProductGallery
+          key={selectedVariant.id}
+          images={imageUrls}
+          title={product.title + ' / ' + selectedVariant.title}
+        />
         <div className="sheet-content">
-          <span className={product.is_available ? 'availability available' : 'availability'}>
-            {product.is_available ? t('inStock') : t('outOfStock')}
+          <span
+            className={
+              selectedVariant.is_available
+                ? 'availability available'
+                : 'availability'
+            }
+          >
+            {selectedVariant.is_available ? t('inStock') : t('outOfStock')}
           </span>
           <h1>{product.title}</h1>
-          {product.description && <p className="product-description">{product.description}</p>}
+          {product.description && (
+            <p className="product-description">{product.description}</p>
+          )}
           <fieldset className="variant-fieldset">
             <legend>{t('variant')}</legend>
             <div className="variant-list">
               {product.variants.map((variant) => (
                 <button
                   className={
-                    'variant-option' + (variant.id === selectedVariant.id ? ' selected' : '')
+                    'variant-option' +
+                    (variant.id === selectedVariant.id ? ' selected' : '')
                   }
                   type="button"
                   key={variant.id}
                   onClick={() => {
                     setSelectedVariantId(variant.id)
-                    setSelectedImageIndex(0)
                   }}
-                  disabled={!variant.is_available}
+                  aria-pressed={variant.id === selectedVariant.id}
                 >
                   <span>
                     <strong>{variant.title}</strong>
                     <small>
                       {variant.is_available
-                        ? t('remaining', { quantity: variant.available_quantity })
+                        ? t('remaining', {
+                            quantity: variant.available_quantity,
+                          })
                         : t('outOfStock')}
                     </small>
                   </span>
-                  <span>{formatMoney(variant.price_amount, variant.currency)}</span>
+                  <span>
+                    {formatMoney(variant.price_amount, variant.currency)}
+                  </span>
                 </button>
               ))}
             </div>
@@ -1011,7 +1327,12 @@ function ProductSheet({
           <div className="product-action">
             <div>
               <span>{t('price')}</span>
-              <strong>{formatMoney(selectedVariant.price_amount, selectedVariant.currency)}</strong>
+              <strong>
+                {formatMoney(
+                  selectedVariant.price_amount,
+                  selectedVariant.currency,
+                )}
+              </strong>
             </div>
             <button
               className="button button-primary"
@@ -1030,6 +1351,236 @@ function ProductSheet({
         </div>
       </section>
     </div>
+  )
+}
+
+function ProductGallery({
+  images,
+  title,
+}: {
+  images: string[]
+  title: string
+}) {
+  const { t } = useI18n()
+  const track = useRef<HTMLDivElement>(null)
+  const thumbnails = useRef<HTMLDivElement>(null)
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [viewerIndex, setViewerIndex] = useState(0)
+  const [viewerOpen, setViewerOpen] = useState(false)
+  const closeViewer = useCallback(() => setViewerOpen(false), [])
+  const slides = images.length ? images : [undefined]
+
+  const selectImage = useCallback(
+    (index: number) => {
+      const target = track.current
+      if (!target) return
+      target.scrollTo({
+        left:
+          Math.max(0, Math.min(index, slides.length - 1)) * target.clientWidth,
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 'instant'
+          : 'smooth',
+      })
+    },
+    [slides.length],
+  )
+
+  const openViewer = (index: number) => {
+    setViewerIndex(index)
+    setViewerOpen(true)
+  }
+
+  useEffect(() => {
+    const strip = thumbnails.current
+    const selected = strip?.children[selectedIndex] as HTMLElement | undefined
+    if (!strip || !selected) return
+    const stripRect = strip.getBoundingClientRect()
+    const selectedRect = selected.getBoundingClientRect()
+    if (
+      selectedRect.left < stripRect.left ||
+      selectedRect.right > stripRect.right
+    ) {
+      strip.scrollTo({
+        left:
+          strip.scrollLeft +
+          selectedRect.left -
+          stripRect.left -
+          (strip.clientWidth - selectedRect.width) / 2,
+      })
+    }
+  }, [selectedIndex])
+
+  return (
+    <>
+      <div className="product-gallery">
+        <div className="product-gallery-viewport">
+          <div
+            className="product-gallery-track"
+            ref={track}
+            role="group"
+            aria-label={t('productPhotos', { title })}
+            tabIndex={images.length > 1 ? 0 : undefined}
+            onScroll={(event) => {
+              const target = event.currentTarget
+              if (target.clientWidth) {
+                setSelectedIndex(
+                  Math.max(
+                    0,
+                    Math.min(
+                      slides.length - 1,
+                      Math.round(target.scrollLeft / target.clientWidth),
+                    ),
+                  ),
+                )
+              }
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                images.length < 2
+              )
+                return
+              const target = {
+                ArrowLeft: selectedIndex - 1,
+                ArrowRight: selectedIndex + 1,
+                Home: 0,
+                End: images.length - 1,
+              }[event.key]
+              if (target === undefined) return
+              event.preventDefault()
+              selectImage(target)
+            }}
+          >
+            {slides.map((src, index) => (
+              <div
+                className="product-gallery-slide"
+                key={String(index) + '-' + src}
+              >
+                {src ? (
+                  <button
+                    className="gallery-open-photo"
+                    type="button"
+                    aria-label={t('openPhoto', { current: index + 1 })}
+                    onClick={() => openViewer(index)}
+                  >
+                    <ProductImage
+                      src={src}
+                      alt={title + ' ' + String(index + 1)}
+                      large
+                      loading={index === 0 ? 'eager' : 'lazy'}
+                    />
+                  </button>
+                ) : (
+                  <ProductImage src={src} alt={title} large />
+                )}
+              </div>
+            ))}
+          </div>
+          {images.length > 0 && (
+            <button
+              className="gallery-expand"
+              type="button"
+              title={t('openPhoto', { current: selectedIndex + 1 })}
+              aria-label={t('openPhoto', { current: selectedIndex + 1 })}
+              onClick={() => openViewer(selectedIndex)}
+            >
+              <Maximize2 size={18} />
+            </button>
+          )}
+          {images.length > 1 && (
+            <>
+              <button
+                className="gallery-arrow gallery-arrow-previous"
+                type="button"
+                title={t('previousPhoto')}
+                aria-label={t('previousPhoto')}
+                disabled={selectedIndex === 0}
+                onClick={() => selectImage(selectedIndex - 1)}
+              >
+                <ChevronLeft size={20} />
+              </button>
+              <button
+                className="gallery-arrow gallery-arrow-next"
+                type="button"
+                title={t('nextPhoto')}
+                aria-label={t('nextPhoto')}
+                disabled={selectedIndex === images.length - 1}
+                onClick={() => selectImage(selectedIndex + 1)}
+              >
+                <ChevronRight size={20} />
+              </button>
+              <span
+                className="gallery-counter"
+                role="status"
+                aria-label={t('photoPosition', {
+                  current: selectedIndex + 1,
+                  total: images.length,
+                })}
+              >
+                {selectedIndex + 1} / {images.length}
+              </span>
+            </>
+          )}
+        </div>
+        {images.length > 1 && (
+          <div
+            className="product-image-thumbnails"
+            ref={thumbnails}
+            aria-label={t('productPhotos', { title })}
+          >
+            {images.map((src, index) => (
+              <button
+                className={
+                  'product-image-thumbnail' +
+                  (index === selectedIndex ? ' selected' : '')
+                }
+                type="button"
+                key={src + '-' + index}
+                aria-label={t('photoPosition', {
+                  current: index + 1,
+                  total: images.length,
+                })}
+                aria-pressed={index === selectedIndex}
+                onClick={() => selectImage(index)}
+              >
+                <img src={src} alt="" loading="lazy" draggable={false} />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {viewerOpen && (
+        <ViewErrorBoundary
+          fallback={
+            <div className="inline-error" role="alert">
+              <AlertTriangle size={20} />
+              <span>{t('photoViewerLoadError')}</span>
+              <button
+                className="icon-button"
+                type="button"
+                title={t('close')}
+                aria-label={t('close')}
+                onClick={closeViewer}
+              >
+                <X size={18} />
+              </button>
+            </div>
+          }
+        >
+          <Suspense fallback={<LoadingOverlay label={t('loadingPhoto')} />}>
+            <PhotoViewer
+              images={images}
+              title={title}
+              index={viewerIndex}
+              onClose={closeViewer}
+              onIndexChange={selectImage}
+            />
+          </Suspense>
+        </ViewErrorBoundary>
+      )}
+    </>
   )
 }
 
@@ -1071,7 +1622,10 @@ function CartView({
     )
   }
 
-  const total = cart.items.reduce((sum, item) => sum + item.line_total_amount, 0)
+  const total = cart.items.reduce(
+    (sum, item) => sum + item.line_total_amount,
+    0,
+  )
   const currency = cart.items[0]?.currency ?? 'EUR'
 
   return (
@@ -1105,7 +1659,11 @@ function CartView({
         <span>{t('cartItems')}</span>
         <strong>{formatMoney(total, currency)}</strong>
       </div>
-      <button className="button button-primary button-wide" type="button" onClick={onCheckout}>
+      <button
+        className="button button-primary button-wide"
+        type="button"
+        onClick={onCheckout}
+      >
         <ClipboardCheck size={18} />
         {t('checkout')}
       </button>
@@ -1131,25 +1689,36 @@ function CartRow({
         <p>{item.variant_title}</p>
         <strong>{formatMoney(item.line_total_amount, item.currency)}</strong>
       </div>
-      <div className="quantity-control" aria-label={t('cartItems') + ': ' + item.product_title}>
+      <div
+        className="quantity-control"
+        aria-label={t('cartItems') + ': ' + item.product_title}
+      >
         <button
           type="button"
           title={t('decreaseQuantity')}
           aria-label={t('decreaseQuantity')}
           disabled={isUpdating}
-          onClick={() => onSetQuantity(item.product_variant_id, item.quantity - 1)}
+          onClick={() =>
+            onSetQuantity(item.product_variant_id, item.quantity - 1)
+          }
         >
-          −
+          <Minus size={16} />
         </button>
         <span>{item.quantity}</span>
         <button
           type="button"
           title={t('increaseQuantity')}
           aria-label={t('increaseQuantity')}
-          disabled={isUpdating || !item.is_available || item.quantity >= item.available_quantity}
-          onClick={() => onSetQuantity(item.product_variant_id, item.quantity + 1)}
+          disabled={
+            isUpdating ||
+            !item.is_available ||
+            item.quantity >= item.available_quantity
+          }
+          onClick={() =>
+            onSetQuantity(item.product_variant_id, item.quantity + 1)
+          }
         >
-          +
+          <Plus size={16} />
         </button>
       </div>
     </article>
@@ -1168,7 +1737,10 @@ function CheckoutSheet({
   onCreated: (order: CheckoutResponse) => void
 }) {
   const { formatMoney, language, t } = useI18n()
-  const checkoutSchema = useMemo(() => createCheckoutSchema(t('chooseDelivery')), [t])
+  const checkoutSchema = useMemo(
+    () => createCheckoutSchema(t('chooseDelivery')),
+    [t],
+  )
   const {
     register,
     handleSubmit,
@@ -1243,129 +1815,181 @@ function CheckoutSheet({
     })
   }
 
-  const itemsTotal = cart.items.reduce((sum, item) => sum + item.line_total_amount, 0)
+  const itemsTotal = cart.items.reduce(
+    (sum, item) => sum + item.line_total_amount,
+    0,
+  )
   const deliveryAmount = selectedDeliveryMethod?.price_amount ?? 0
   const currency = cart.items[0]?.currency ?? 'EUR'
 
   return (
     <>
       <div className="sheet-backdrop" role="presentation" onMouseDown={onClose}>
-      <section
-        className="sheet checkout-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('checkoutTitle')}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className="sheet-header">
-          <h1>{t('checkoutTitle')}</h1>
-          <button
-            className="icon-button"
-            type="button"
-            title={t('close')}
-            aria-label={t('close')}
-            onClick={onClose}
-          >
-            <X size={20} />
-          </button>
-        </div>
-        <form className="checkout-form" onSubmit={handleSubmit(onSubmit)}>
-          <fieldset>
-            <legend>{t('delivery')}</legend>
-            {deliveryMethodsQuery.isPending && <LoadingBlock label={t('loadingDelivery')} />}
-            {deliveryMethodsQuery.isError && (
-              <InlineError
-                message={toUserMessage(deliveryMethodsQuery.error, language)}
-                onRetry={() => void deliveryMethodsQuery.refetch()}
-              />
-            )}
-            {deliveryMethodsQuery.data && (
-              <div className="delivery-list">
-                {deliveryMethodsQuery.data.items.map((method) => (
-                  <label className="delivery-option" key={method.id}>
-                    <input type="radio" value={method.id} {...register('deliveryMethodId')} />
-                    <span className="delivery-icon">
-                      {method.kind === 'pickup' ? <MapPin size={19} /> : <Truck size={19} />}
-                    </span>
-                    <span className="delivery-copy">
-                      <strong>{method.title}</strong>
-                      {method.description && <small>{method.description}</small>}
-                    </span>
-                    <span>{formatMoney(method.price_amount, method.currency)}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-            {errors.deliveryMethodId && (
-              <small className="field-error">{errors.deliveryMethodId.message}</small>
-            )}
-          </fieldset>
-
-          {selectedDeliveryMethod && selectedDeliveryMethod.kind !== 'pickup' && (
-            <fieldset className="recipient-fields">
-              <legend>{t('recipient')}</legend>
-              <label className="field">
-                <span>{t('name')}</span>
-                <input autoComplete="name" {...register('recipientName')} />
-                {errors.recipientName && (
-                  <small className="field-error">{errors.recipientName.message}</small>
-                )}
-              </label>
-              <label className="field">
-                <span>{t('phone')}</span>
-                <input inputMode="tel" autoComplete="tel" {...register('recipientPhone')} />
-                {errors.recipientPhone && (
-                  <small className="field-error">{errors.recipientPhone.message}</small>
-                )}
-              </label>
-              <label className="field">
-                <span>{t('address')}</span>
-                <textarea rows={3} autoComplete="street-address" {...register('address')} />
-                {errors.address && <small className="field-error">{errors.address.message}</small>}
-              </label>
-            </fieldset>
-          )}
-
-          <fieldset>
-            <legend>{t('payment')}</legend>
-            <div className="payment-list">
-              <div className="payment-option">
-                <span><LibraryBig size={19} /></span>
-                <span>
-                  <strong>{t('cash')}</strong>
-                  <small>{t('cashDescription')}</small>
-                </span>
-              </div>
-            </div>
-          </fieldset>
-
-          <div className="checkout-total">
-            <span>{t('cartItems')}</span>
-            <strong>{formatMoney(itemsTotal, currency)}</strong>
-            <span>{t('delivery')}</span>
-            <strong>{formatMoney(deliveryAmount, currency)}</strong>
-            <span className="checkout-total-final">{t('total')}</span>
-            <strong className="checkout-total-final">
-              {formatMoney(itemsTotal + deliveryAmount, currency)}
-            </strong>
+        <section
+          className="sheet checkout-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('checkoutTitle')}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <div className="sheet-header">
+            <button
+              className="icon-button"
+              type="button"
+              title={t('back')}
+              aria-label={t('back')}
+              onClick={onClose}
+            >
+              <ArrowLeft size={20} />
+            </button>
+            <Brand light />
+            <button
+              className="icon-button"
+              type="button"
+              title={t('close')}
+              aria-label={t('close')}
+              onClick={onClose}
+            >
+              <X size={20} />
+            </button>
           </div>
-          {errors.root && <p className="form-error">{errors.root.message}</p>}
-          <button
-            className="button button-primary button-wide"
-            type="submit"
-            disabled={checkoutMutation.isPending || deliveryMethodsQuery.isPending}
-          >
-            {checkoutMutation.isPending ? (
-              <LoaderCircle className="spin" size={18} />
-            ) : (
-              <Check size={18} />
-            )}
-            {t('confirmOrder')}
-          </button>
-        </form>
-      </section>
+          <form className="checkout-form" onSubmit={handleSubmit(onSubmit)}>
+            <h1 className="checkout-title">{t('checkoutTitle')}</h1>
+            <fieldset>
+              <legend>{t('delivery')}</legend>
+              {deliveryMethodsQuery.isPending && (
+                <LoadingBlock label={t('loadingDelivery')} />
+              )}
+              {deliveryMethodsQuery.isError && (
+                <InlineError
+                  message={toUserMessage(deliveryMethodsQuery.error, language)}
+                  onRetry={() => void deliveryMethodsQuery.refetch()}
+                />
+              )}
+              {deliveryMethodsQuery.data && (
+                <div className="delivery-list">
+                  {deliveryMethodsQuery.data.items.map((method) => (
+                    <label className="delivery-option" key={method.id}>
+                      <input
+                        type="radio"
+                        value={method.id}
+                        {...register('deliveryMethodId')}
+                      />
+                      <span className="delivery-icon">
+                        {method.kind === 'pickup' ? (
+                          <MapPin size={19} />
+                        ) : (
+                          <Truck size={19} />
+                        )}
+                      </span>
+                      <span className="delivery-copy">
+                        <strong>{method.title}</strong>
+                        {method.description && (
+                          <small>{method.description}</small>
+                        )}
+                      </span>
+                      <span>
+                        {formatMoney(method.price_amount, method.currency)}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+              {errors.deliveryMethodId && (
+                <small className="field-error">
+                  {errors.deliveryMethodId.message}
+                </small>
+              )}
+            </fieldset>
+
+            {selectedDeliveryMethod &&
+              selectedDeliveryMethod.kind !== 'pickup' && (
+                <fieldset className="recipient-fields">
+                  <legend>{t('recipient')}</legend>
+                  <label className="field">
+                    <span>{t('name')}</span>
+                    <input autoComplete="name" {...register('recipientName')} />
+                    {errors.recipientName && (
+                      <small className="field-error">
+                        {errors.recipientName.message}
+                      </small>
+                    )}
+                  </label>
+                  <label className="field">
+                    <span>{t('phone')}</span>
+                    <input
+                      inputMode="tel"
+                      autoComplete="tel"
+                      {...register('recipientPhone')}
+                    />
+                    {errors.recipientPhone && (
+                      <small className="field-error">
+                        {errors.recipientPhone.message}
+                      </small>
+                    )}
+                  </label>
+                  <label className="field">
+                    <span>{t('address')}</span>
+                    <textarea
+                      rows={3}
+                      autoComplete="street-address"
+                      {...register('address')}
+                    />
+                    {errors.address && (
+                      <small className="field-error">
+                        {errors.address.message}
+                      </small>
+                    )}
+                  </label>
+                </fieldset>
+              )}
+
+            <fieldset>
+              <legend>{t('payment')}</legend>
+              <div className="payment-list">
+                <div className="payment-option">
+                  <span>
+                    <Banknote size={19} />
+                  </span>
+                  <span>
+                    <strong>{t('cash')}</strong>
+                    <small>{t('cashDescription')}</small>
+                  </span>
+                </div>
+              </div>
+            </fieldset>
+
+            <div className="checkout-total">
+              <span>{t('cartItems')}</span>
+              <strong>{formatMoney(itemsTotal, currency)}</strong>
+              <span>{t('delivery')}</span>
+              <strong>{formatMoney(deliveryAmount, currency)}</strong>
+              <span className="checkout-total-final">{t('total')}</span>
+              <strong className="checkout-total-final">
+                {formatMoney(itemsTotal + deliveryAmount, currency)}
+              </strong>
+            </div>
+            {errors.root && <p className="form-error">{errors.root.message}</p>}
+            <button
+              className="button button-primary button-wide"
+              type="submit"
+              disabled={
+                checkoutMutation.isPending || deliveryMethodsQuery.isPending
+              }
+            >
+              {checkoutMutation.isPending ? (
+                <LoaderCircle className="spin" size={18} />
+              ) : (
+                <Check size={18} />
+              )}
+              {t('confirmOrder')}
+            </button>
+          </form>
+        </section>
       </div>
-      {checkoutMutation.isPending && <LoadingOverlay label={t('creatingOrder')} />}
+      {checkoutMutation.isPending && (
+        <LoadingOverlay label={t('creatingOrder')} />
+      )}
     </>
   )
 }
@@ -1408,39 +2032,53 @@ function OrdersView({ api }: { api: StoreApi }) {
   return (
     <>
       <section>
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">{t('history')}</p>
-          <h1>{t('orders')}</h1>
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">{t('history')}</p>
+            <h1>{t('orders')}</h1>
+          </div>
         </div>
-      </div>
-      <div className="order-list">
-        {ordersQuery.data.items.map((order) => {
-          return (
-            <article className="order-row" key={order.id}>
-              <div className="order-row-header">
-                <div>
-                  <span className="order-id">{t('order', { id: shortId(order.id) })}</span>
-                  <h2>{formatMoney(order.total_amount, order.currency)}</h2>
-                  <p>{t('orderCreatedAt', { date: formatOrderCreatedAt(order.created_at) })}</p>
+        <div className="order-list">
+          {ordersQuery.data.items.map((order) => {
+            return (
+              <article className="order-row" key={order.id}>
+                <div className="order-row-header">
+                  <div>
+                    <span className="order-id">
+                      {t('order', { id: shortId(order.id) })}
+                    </span>
+                    <h2>{formatMoney(order.total_amount, order.currency)}</h2>
+                    <p>
+                      {t('orderCreatedAt', {
+                        date: formatOrderCreatedAt(order.created_at),
+                      })}
+                    </p>
+                  </div>
+                  <span className={'status-pill status-' + order.status}>
+                    {orderStatus(order.status)}
+                  </span>
                 </div>
-                <span className={'status-pill status-' + order.status}>
-                  {orderStatus(order.status)}
-                </span>
-              </div>
-              <div className="order-details">
-                <span><MapPin size={15} />{order.delivery.method_title}</span>
-                <span><CreditCard size={15} />{paymentMethod(order.payment_method)}</span>
-              </div>
-              {order.delivery.tracking_number && (
-                <p className="tracking-number">
-                  {t('trackingNumber', { number: order.delivery.tracking_number })}
-                </p>
-              )}
-            </article>
-          )
-        })}
-      </div>
+                <div className="order-details">
+                  <span>
+                    <MapPin size={15} />
+                    {order.delivery.method_title}
+                  </span>
+                  <span>
+                    <CreditCard size={15} />
+                    {paymentMethod(order.payment_method)}
+                  </span>
+                </div>
+                {order.delivery.tracking_number && (
+                  <p className="tracking-number">
+                    {t('trackingNumber', {
+                      number: order.delivery.tracking_number,
+                    })}
+                  </p>
+                )}
+              </article>
+            )
+          })}
+        </div>
       </section>
     </>
   )
@@ -1451,20 +2089,35 @@ function ProductImage({
   alt,
   compact = false,
   large = false,
+  loading,
 }: {
   src: string | null | undefined
   alt: string
   compact?: boolean
   large?: boolean
+  loading?: 'eager' | 'lazy'
 }) {
   const { t } = useI18n()
   const [failed, setFailed] = useState(false)
-  const className = ['product-image', compact ? 'compact' : '', large ? 'large' : '']
+  const className = [
+    'product-image',
+    compact ? 'compact' : '',
+    large ? 'large' : '',
+  ]
     .filter(Boolean)
     .join(' ')
 
   if (src && !failed) {
-    return <img className={className} src={src} alt={alt} onError={() => setFailed(true)} />
+    return (
+      <img
+        className={className}
+        src={src}
+        alt={alt}
+        loading={loading}
+        draggable={false}
+        onError={() => setFailed(true)}
+      />
+    )
   }
 
   return (
@@ -1495,13 +2148,20 @@ function TabButton({
     <button
       className={'tab-button' + (active ? ' active' : '')}
       type="button"
+      aria-current={active ? 'page' : undefined}
       onClick={onClick}
     >
       <span className="tab-icon">
         {icon}
         {badge ? <i>{badge}</i> : null}
       </span>
-      <span>{label}</span>
+      <span
+        className={
+          label.length > 8 ? 'tab-label tab-label-compact' : 'tab-label'
+        }
+      >
+        {label}
+      </span>
     </button>
   )
 }
@@ -1509,6 +2169,7 @@ function TabButton({
 function LoadingScreen({ label }: { label: string }) {
   return (
     <main className="status-page loading-screen">
+      <Brand className="entry-brand" />
       <LoadingIndicator label={label} />
     </main>
   )
@@ -1529,11 +2190,16 @@ function StatusScreen({
 }) {
   return (
     <main className="status-page">
+      <Brand className="entry-brand" />
       <div className="status-icon">{icon}</div>
       <h1>{title}</h1>
       <p>{description}</p>
       {actionLabel && onAction && (
-        <button className="button button-primary" type="button" onClick={onAction}>
+        <button
+          className="button button-primary"
+          type="button"
+          onClick={onAction}
+        >
           <RefreshCw size={18} />
           {actionLabel}
         </button>
@@ -1552,7 +2218,12 @@ function LoadingBlock({ label }: { label: string }) {
 
 function LoadingOverlay({ label }: { label: string }) {
   return (
-    <div className="loading-overlay" role="status" aria-live="polite" aria-label={label}>
+    <div
+      className="loading-overlay"
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+    >
       <div className="loading-overlay-panel">
         <LoadingIndicator label={label} />
       </div>
@@ -1560,17 +2231,41 @@ function LoadingOverlay({ label }: { label: string }) {
   )
 }
 
-function LoadingIndicator({ label, compact = false }: { label: string; compact?: boolean }) {
+function LoadingIndicator({
+  label,
+  compact = false,
+}: {
+  label: string
+  compact?: boolean
+}) {
   return (
     <div className={'loading-indicator' + (compact ? ' compact' : '')}>
-      <LoaderCircle className="spin" size={compact ? 20 : 28} aria-hidden="true" />
-      <span className="loading-track" aria-hidden="true"><i /></span>
+      {compact ? (
+        <LoaderCircle className="spin" size={20} aria-hidden="true" />
+      ) : (
+        <img
+          className="loading-brand-mark"
+          src="/veyro-icon.svg"
+          alt=""
+          width={56}
+          height={56}
+        />
+      )}
+      <span className="loading-track" aria-hidden="true">
+        <i />
+      </span>
       <span>{label}</span>
     </div>
   )
 }
 
-function InlineError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+function InlineError({
+  message,
+  onRetry,
+}: {
+  message: string
+  onRetry?: () => void
+}) {
   const { t } = useI18n()
   return (
     <div className="inline-error" role="alert">

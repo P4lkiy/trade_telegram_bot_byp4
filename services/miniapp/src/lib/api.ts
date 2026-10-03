@@ -29,7 +29,10 @@ export interface StoreApi {
   updatePreferredLanguage(language: PreferredLanguage): Promise<CurrentUser>
   updateOrderNotifications(enabled: boolean): Promise<CurrentUser>
   redeemAccessCode(accessCode: string): Promise<CurrentUser>
-  listProducts(): Promise<CatalogProductsResponse>
+  listProducts(page?: {
+    limit: number
+    offset: number
+  }): Promise<CatalogProductsResponse>
   getProduct(slug: string): Promise<CatalogProduct>
   getCart(): Promise<Cart>
   setCartItemQuantity(productVariantId: string, quantity: number): Promise<Cart>
@@ -44,7 +47,9 @@ export class ApiClient implements StoreApi {
   private readonly baseUrl: string
   private sessionToken: string | null = null
 
-  constructor(baseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000') {
+  constructor(
+    baseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000',
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, '')
   }
 
@@ -84,8 +89,14 @@ export class ApiClient implements StoreApi {
     })
   }
 
-  listProducts(): Promise<CatalogProductsResponse> {
-    return this.request('/catalog/products')
+  listProducts(page?: {
+    limit: number
+    offset: number
+  }): Promise<CatalogProductsResponse> {
+    const params = page
+      ? `?${new URLSearchParams({ limit: String(page.limit), offset: String(page.offset) })}`
+      : ''
+    return this.request(`/catalog/products${params}`)
   }
 
   getProduct(slug: string): Promise<CatalogProduct> {
@@ -96,7 +107,10 @@ export class ApiClient implements StoreApi {
     return this.request('/cart')
   }
 
-  setCartItemQuantity(productVariantId: string, quantity: number): Promise<Cart> {
+  setCartItemQuantity(
+    productVariantId: string,
+    quantity: number,
+  ): Promise<Cart> {
     return this.request(`/cart/items/${encodeURIComponent(productVariantId)}`, {
       method: 'PUT',
       body: JSON.stringify({ quantity }),
