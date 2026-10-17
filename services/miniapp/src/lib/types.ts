@@ -14,12 +14,7 @@ export type OrderStatus =
   | 'canceled'
   | 'expired'
 export type PaymentStatus =
-  | 'creating'
-  | 'pending'
-  | 'succeeded'
-  | 'failed'
-  | 'canceled'
-  | 'refunded'
+  'creating' | 'pending' | 'succeeded' | 'failed' | 'canceled' | 'refunded'
 
 export interface AuthResponse {
   telegram_user_id: number
@@ -159,6 +154,18 @@ export interface OrdersResponse {
   items: CustomerOrder[]
   limit: number
   offset: number
+}
+
+export interface CustomerOrderDetails extends CustomerOrder {
+  items: Array<{
+    product_variant_id: string
+    product_title: string
+    variant_title: string
+    quantity: number
+    unit_price_amount: number
+    line_total_amount: number
+    currency: string
+  }>
 }
 
 export interface PaymentResponse {

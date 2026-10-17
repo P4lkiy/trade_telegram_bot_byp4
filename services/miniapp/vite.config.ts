@@ -1,6 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type ViteDevServer } from 'vite'
 
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -12,10 +12,23 @@ const miniappApiPaths = [
   'catalog/products(?:/[a-zA-Z0-9_-]+)?',
   'cart(?:/items/[a-fA-F0-9-]+)?',
   'delivery-methods',
-  'orders(?:/checkout)?',
+  'orders(?:/checkout|/[a-fA-F0-9-]+)?',
 ]
 const miniappApiPattern = `^/api/(?:${miniappApiPaths.join('|')})(?=\\?|$)`
 const miniappApiMatcher = new RegExp(miniappApiPattern)
+
+function configureApiBoundary(server: Pick<ViteDevServer, 'middlewares'>) {
+  server.middlewares.use((request, response, next) => {
+    const path = request.url ?? ''
+    if (path.startsWith('/api/') && !miniappApiMatcher.test(path)) {
+      response.statusCode = 404
+      response.setHeader('Content-Type', 'text/plain')
+      response.end('Not found')
+      return
+    }
+    next()
+  })
+}
 
 function publicUrl(value: string | undefined, name: string): string {
   if (!value?.trim()) return ''
@@ -49,18 +62,8 @@ export default defineConfig(({ mode }) => {
       react(),
       {
         name: 'miniapp-api-boundary',
-        configureServer(server) {
-          server.middlewares.use((request, response, next) => {
-            const path = request.url ?? ''
-            if (path.startsWith('/api/') && !miniappApiMatcher.test(path)) {
-              response.statusCode = 404
-              response.setHeader('Content-Type', 'text/plain')
-              response.end('Not found')
-              return
-            }
-            next()
-          })
-        },
+        configureServer: configureApiBoundary,
+        configurePreviewServer: configureApiBoundary,
       },
     ],
     define: {

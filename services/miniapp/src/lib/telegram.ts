@@ -54,14 +54,7 @@ export function initializeTelegramWebApp(): TelegramWebApp | null {
   webApp?.ready()
   webApp?.expand()
 
-  if (webApp && supportsTelegramVersion(webApp.version, 6, 1)) {
-    webApp.setHeaderColor?.('#302447')
-    webApp.setBackgroundColor?.('#faf9fc')
-  }
-
-  if (webApp && supportsTelegramVersion(webApp.version, 7, 10)) {
-    webApp.setBottomBarColor?.('#faf9fc')
-  }
+  syncTelegramTheme(false)
 
   if (
     webApp?.requestFullscreen &&
@@ -72,6 +65,19 @@ export function initializeTelegramWebApp(): TelegramWebApp | null {
   }
 
   return webApp
+}
+
+export function syncTelegramTheme(isCover: boolean): void {
+  const webApp = window.Telegram?.WebApp
+  const color = isCover ? '#302447' : '#f7f8fa'
+
+  if (webApp && supportsTelegramVersion(webApp.version, 6, 1)) {
+    webApp.setHeaderColor?.(color)
+    webApp.setBackgroundColor?.(color)
+  }
+  if (webApp && supportsTelegramVersion(webApp.version, 7, 10)) {
+    webApp.setBottomBarColor?.(color)
+  }
 }
 
 export function getTelegramInitData(): string {

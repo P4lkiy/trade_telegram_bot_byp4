@@ -7,13 +7,14 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import Lightbox from 'yet-another-react-lightbox'
 import Zoom from 'yet-another-react-lightbox/plugins/zoom'
 import 'yet-another-react-lightbox/styles.css'
 import { useI18n } from '../lib/i18n'
 import { setupTelegramBackButton } from '../lib/telegram'
+import { ModalPortalContext } from '../lib/modal-context'
 
 function keepFocusInside(event: KeyboardEvent<HTMLDivElement>) {
   if (event.key !== 'Tab') return
@@ -50,6 +51,7 @@ export default function PhotoViewer({
   onIndexChange: (index: number) => void
 }) {
   const { t } = useI18n()
+  const portalRoot = useContext(ModalPortalContext)
   const [activeIndex, setActiveIndex] = useState(index)
   const slides = useMemo(
     () =>
@@ -74,7 +76,10 @@ export default function PhotoViewer({
       zoom={{ maxZoomPixelRatio: 3 }}
       carousel={{ finite: true, preload: 1, imageFit: 'contain' }}
       controller={{ aria: true }}
-      portal={{ container: { onKeyDown: keepFocusInside } }}
+      portal={{
+        root: portalRoot ?? undefined,
+        container: { onKeyDown: keepFocusInside },
+      }}
       animation={
         reducedMotion
           ? { fade: 0, swipe: 0, zoom: 0 }

@@ -11,8 +11,9 @@ remain unchanged. Backend launch work is tracked in
 
 - Left-aligned light SVG logo over the storefront collection banner; centered
   brand on product, checkout, settings, access-code, loading, and error screens.
-- Local Rubik variable font, plum text, lavender surfaces, mint highlights, and
-  purple actions. Font files are served with the app, not from Google Fonts.
+- Local Rubik variable font, graphite text, neutral light surfaces, restrained
+  purple actions and selection, and mint availability/success highlights.
+  Font files are served with the app, not from Google Fonts.
 - Collection banner with the original compressed raster brand background,
   spanning the full viewport, without product photographs, product names or
   prices on Home. Copy and navigation respect Telegram safe areas; compact
@@ -21,7 +22,7 @@ remain unchanged. Backend launch work is tracked in
 - Restyled catalog cards, variant selection, image gallery, cart quantities,
   delivery options, cash payment, orders, settings, and loading indicators.
 - Rounded floating bottom navigation with Home, Catalog, Cart and Orders and
-  a filled active section. Home is the initial screen after access activation.
+  a soft active section. Home is the initial screen after access activation.
 - Device and Telegram content safe areas, visible keyboard focus, 44px icon
   targets, responsive typography, and reduced-motion support.
 - Search by product and variant names, stock filters, sorting and page loading.
@@ -29,6 +30,13 @@ remain unchanged. Backend launch work is tracked in
   keyboard controls, focus management and translated labels.
 - A single close control in the product dialog header; back arrows remain for
   nested settings navigation instead of duplicating product dismissal.
+- Light headers on shopping and settings screens; a light logo over the dark
+  full-screen cover. The greeting stays on shopping screens, not on Home.
+  Telegram panel colors follow the current screen and open dialogs.
+- Neutral photo backgrounds, clear prices without decorative card arrows,
+  outlined variant selection with a check mark, and pinned purchase controls.
+- Short screen/dialog transitions and button feedback, disabled when reduced
+  motion is requested. No continuous decorative background animation.
 
 ## Components And Data
 
@@ -42,8 +50,8 @@ and German.
 Home displays only the original branded banner and catalog navigation, without
 products or a popularity ranking. Search, stock filters, sorting and pagination
 live in Catalog. Home does not fetch catalog data; visiting Catalog initializes
-the cached query. Switching sections resets the page scroll position without
-clearing the fetched catalog pages.
+the cached query. Switching sections preserves catalog search, filters, sorting,
+scroll positions, and fetched catalog pages in memory.
 
 The reference's categories and popularity ranking are not available in the
 current catalog contract. The design therefore uses the existing product list
@@ -88,3 +96,21 @@ loads remaining pages sequentially. The badge reflects loaded matching products,
 not a server-supplied total. For a large assortment, add server-side search,
 sorting and a total count in a later backend iteration. No backend behavior or
 authorization was changed as part of the frontend improvements.
+
+## Resilience And Dialogs
+
+- One checkout key and immutable payload per attempt. Ambiguous network/server
+  failures reuse them and temporarily lock cart edits; successful checkout clears
+  the attempt. The draft and key survive dialog closure, not a full app reload.
+- In-memory contact/address draft with close confirmation. No persistent browser
+  storage for contacts or tokens.
+- Single-flight session recovery and at most one request replay after 401. Expired
+  Telegram initData requires reopening; server freshness checks are unchanged.
+- Radix Dialog provides focus containment, background scroll locking, Escape,
+  and focus restoration. The fullscreen gallery uses the active dialog as portal
+  root so its controls remain accessible.
+- Local cart progress/errors, position deletion and pinned checkout summary;
+  skeleton loading for catalog, cart, order list and details.
+- Existing customer order detail API, paginated history, current order/delivery/
+  payment states, and visible-only 15-second refresh. No invented status timeline
+  or contact data absent from the customer response.

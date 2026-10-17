@@ -6,6 +6,7 @@ import type {
   CheckoutRequest,
   CheckoutResponse,
   CurrentUser,
+  CustomerOrderDetails,
   DeliveryMethodsResponse,
   OrdersResponse,
   PaymentResponse,
@@ -38,14 +39,21 @@ export interface StoreApi {
   setCartItemQuantity(productVariantId: string, quantity: number): Promise<Cart>
   clearCart(): Promise<void>
   listDeliveryMethods(): Promise<DeliveryMethodsResponse>
-  checkout(payload: CheckoutRequest): Promise<CheckoutResponse>
-  listOrders(): Promise<OrdersResponse>
+  checkout(
+    payload: CheckoutRequest,
+    idempotencyKey: string,
+  ): Promise<CheckoutResponse>
+  listOrders(page?: { limit: number; offset: number }): Promise<OrdersResponse>
+  getOrder(orderId: string): Promise<CustomerOrderDetails>
   createOrderPayment(orderId: string): Promise<PaymentResponse>
 }
 
 export class ApiClient implements StoreApi {
   private readonly baseUrl: string
   private sessionToken: string | null = null
+  private recoverSession: (() => Promise<string>) | null = null
+  private recovery: Promise<void> | null = null
+  private rejectedToken: string | null = null
 
   constructor(
     baseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000',
@@ -55,6 +63,11 @@ export class ApiClient implements StoreApi {
 
   setSessionToken(sessionToken: string | null): void {
     this.sessionToken = sessionToken
+    this.rejectedToken = null
+  }
+
+  setSessionRecovery(recover: () => Promise<string>): void {
+    this.recoverSession = recover
   }
 
   authenticateTelegram(initData: string): Promise<AuthResponse> {
@@ -125,16 +138,25 @@ export class ApiClient implements StoreApi {
     return this.request('/delivery-methods')
   }
 
-  checkout(payload: CheckoutRequest): Promise<CheckoutResponse> {
+  checkout(
+    payload: CheckoutRequest,
+    idempotencyKey: string,
+  ): Promise<CheckoutResponse> {
     return this.request('/orders/checkout', {
       method: 'POST',
-      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      headers: { 'Idempotency-Key': idempotencyKey },
       body: JSON.stringify(payload),
     })
   }
 
-  listOrders(): Promise<OrdersResponse> {
-    return this.request('/orders')
+  listOrders(page = { limit: 20, offset: 0 }): Promise<OrdersResponse> {
+    return this.request(
+      `/orders?${new URLSearchParams({ limit: String(page.limit), offset: String(page.offset) })}`,
+    )
+  }
+
+  getOrder(orderId: string): Promise<CustomerOrderDetails> {
+    return this.request(`/orders/${encodeURIComponent(orderId)}`)
   }
 
   createOrderPayment(orderId: string): Promise<PaymentResponse> {
@@ -144,7 +166,12 @@ export class ApiClient implements StoreApi {
     })
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    allowRecovery = true,
+  ): Promise<T> {
+    const token = this.sessionToken
     const headers = new Headers(init.headers)
     headers.set('Accept', 'application/json')
 
@@ -152,28 +179,63 @@ export class ApiClient implements StoreApi {
       headers.set('Content-Type', 'application/json')
     }
 
-    if (this.sessionToken !== null) {
-      headers.set('Authorization', `Bearer ${this.sessionToken}`)
+    if (token !== null && path !== '/auth/telegram-miniapp') {
+      headers.set('Authorization', `Bearer ${token}`)
     }
 
-    let response: Response
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 20_000)
     try {
-      response = await fetch(`${this.baseUrl}${path}`, { ...init, headers })
-    } catch {
-      throw new ApiError(0, 'Не удалось подключиться к магазину')
+      let response: Response
+      try {
+        response = await fetch(`${this.baseUrl}${path}`, {
+          ...init,
+          headers,
+          signal: controller.signal,
+        })
+      } catch {
+        throw new ApiError(0, 'Не удалось подключиться к магазину')
+      }
+      if (
+        response.status === 401 &&
+        allowRecovery &&
+        token &&
+        this.recoverSession &&
+        path !== '/auth/telegram-miniapp'
+      ) {
+        if (this.rejectedToken === token)
+          throw new ApiError(401, 'Сессия истекла')
+        if (this.sessionToken === token) {
+          if (!this.recovery) {
+            this.recovery = this.recoverSession()
+              .then((next) => this.setSessionToken(next))
+              .catch((error) => {
+                if (error instanceof ApiError && error.status === 401)
+                  this.rejectedToken = token
+                throw error
+              })
+              .finally(() => {
+                this.recovery = null
+              })
+          }
+          await this.recovery
+        }
+        return this.request<T>(path, init, false)
+      }
+      if (response.status === 204) return undefined as T
+      if (response.status === 401 && !allowRecovery) this.rejectedToken = token
+      const payload: unknown = await response.json().catch(() => null)
+      if (!response.ok)
+        throw new ApiError(
+          response.status,
+          getErrorDetail(payload) ?? 'Запрос не выполнен',
+        )
+      if (payload === null)
+        throw new ApiError(502, 'Некорректный ответ сервера')
+      return payload as T
+    } finally {
+      clearTimeout(timeout)
     }
-
-    if (response.status === 204) {
-      return undefined as T
-    }
-
-    const payload: unknown = await response.json().catch(() => null)
-    if (!response.ok) {
-      const detail = getErrorDetail(payload)
-      throw new ApiError(response.status, detail ?? 'Запрос не выполнен')
-    }
-
-    return payload as T
   }
 }
 

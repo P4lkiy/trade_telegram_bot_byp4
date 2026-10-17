@@ -21,6 +21,30 @@ export const languageOptions: ReadonlyArray<{
 ]
 
 type Messages = {
+  loadedProducts: string
+  itemUnavailable: string
+  checkoutConflict: string
+  removeItem: string
+  resumeCheckout: string
+  retryCheckout: string
+  checkoutUncertain: string
+  closeCheckoutPrompt: string
+  keepEditing: string
+  orderDetails: string
+  orderState: string
+  orderItems: string
+  refresh: string
+  loadMoreOrders: string
+  orderUpdatedAt: string
+  deliveryPending: string
+  deliveryReady: string
+  deliveryShipped: string
+  deliveryDelivered: string
+  deliveryCanceled: string
+  paymentPending: string
+  paymentFailed: string
+  paymentCanceled: string
+  refunded: string
   connectingStore: string
   telegramRequiredTitle: string
   telegramRequiredDescription: string
@@ -176,6 +200,34 @@ type Messages = {
 
 const messages: Record<AppLanguage, Messages> = {
   ru: {
+    itemUnavailable:
+      'Товар или выбранное количество больше недоступны. Обнови корзину и скорректируй количество.',
+    checkoutConflict:
+      'Состав корзины или условия доставки изменились. Проверь обновлённые данные перед оформлением.',
+    loadedProducts: 'Загружено товаров: {count}',
+    removeItem: 'Удалить товар',
+    resumeCheckout: 'Продолжить оформление',
+    retryCheckout: 'Проверить и повторить заказ',
+    checkoutUncertain:
+      'Результат предыдущей попытки неизвестен. Проверь его повтором заказа. Изменение корзины временно недоступно; повтор не создаст второй заказ.',
+    closeCheckoutPrompt:
+      'Закрыть оформление? Введённые данные сохранятся до закрытия приложения.',
+    keepEditing: 'Продолжить ввод',
+    orderDetails: 'Детали заказа',
+    orderState: 'Статус заказа',
+    orderItems: 'Состав заказа',
+    refresh: 'Обновить',
+    loadMoreOrders: 'Загрузить ещё заказы',
+    orderUpdatedAt: 'Обновлено: {date}',
+    deliveryPending: 'Ожидает подготовки',
+    deliveryReady: 'Готов к выдаче',
+    deliveryShipped: 'Отправлен',
+    deliveryDelivered: 'Доставлен',
+    deliveryCanceled: 'Доставка отменена',
+    paymentPending: 'Оплата не подтверждена',
+    paymentFailed: 'Ошибка оплаты',
+    paymentCanceled: 'Оплата отменена',
+    refunded: 'Возвращена',
     connectingStore: 'Подключаем магазин',
     telegramRequiredTitle: 'Открой магазин в Telegram',
     telegramRequiredDescription: 'Для входа нужна защищённая сессия Telegram.',
@@ -335,6 +387,34 @@ const messages: Record<AppLanguage, Messages> = {
     expired: 'Истёк',
   },
   uk: {
+    itemUnavailable:
+      'Товар або вибрана кількість більше недоступні. Онови кошик і скоригуй кількість.',
+    checkoutConflict:
+      'Склад кошика або умови доставки змінилися. Перевір оновлені дані перед оформленням.',
+    loadedProducts: 'Завантажено товарів: {count}',
+    removeItem: 'Видалити товар',
+    resumeCheckout: 'Продовжити оформлення',
+    retryCheckout: 'Перевірити й повторити замовлення',
+    checkoutUncertain:
+      'Результат попередньої спроби невідомий. Перевір його повтором замовлення. Зміна кошика тимчасово недоступна; повтор не створить друге замовлення.',
+    closeCheckoutPrompt:
+      'Закрити оформлення? Введені дані збережуться до закриття застосунку.',
+    keepEditing: 'Продовжити введення',
+    orderDetails: 'Деталі замовлення',
+    orderState: 'Статус замовлення',
+    orderItems: 'Склад замовлення',
+    refresh: 'Оновити',
+    loadMoreOrders: 'Завантажити ще замовлення',
+    orderUpdatedAt: 'Оновлено: {date}',
+    deliveryPending: 'Очікує підготовки',
+    deliveryReady: 'Готове до видачі',
+    deliveryShipped: 'Відправлене',
+    deliveryDelivered: 'Доставлене',
+    deliveryCanceled: 'Доставку скасовано',
+    paymentPending: 'Оплату не підтверджено',
+    paymentFailed: 'Помилка оплати',
+    paymentCanceled: 'Оплату скасовано',
+    refunded: 'Повернено',
     connectingStore: 'Підключаємо магазин',
     telegramRequiredTitle: 'Відкрий магазин у Telegram',
     telegramRequiredDescription: 'Для входу потрібна захищена сесія Telegram.',
@@ -494,6 +574,34 @@ const messages: Record<AppLanguage, Messages> = {
     expired: 'Термін минув',
   },
   en: {
+    itemUnavailable:
+      'The item or selected quantity is no longer available. Refresh your cart and adjust the quantity.',
+    checkoutConflict:
+      'Your cart or delivery options have changed. Check the updated information before checkout.',
+    loadedProducts: 'Loaded products: {count}',
+    removeItem: 'Remove item',
+    resumeCheckout: 'Resume checkout',
+    retryCheckout: 'Check and retry order',
+    checkoutUncertain:
+      'The previous result is unknown. Check it by retrying the order. Cart changes are temporarily unavailable; retrying will not create a second order.',
+    closeCheckoutPrompt:
+      'Close checkout? Your entries will remain until you close the app.',
+    keepEditing: 'Keep editing',
+    orderDetails: 'Order details',
+    orderState: 'Order status',
+    orderItems: 'Order items',
+    refresh: 'Refresh',
+    loadMoreOrders: 'Load more orders',
+    orderUpdatedAt: 'Updated: {date}',
+    deliveryPending: 'Awaiting preparation',
+    deliveryReady: 'Ready for collection',
+    deliveryShipped: 'Shipped',
+    deliveryDelivered: 'Delivered',
+    deliveryCanceled: 'Delivery canceled',
+    paymentPending: 'Payment not confirmed',
+    paymentFailed: 'Payment failed',
+    paymentCanceled: 'Payment canceled',
+    refunded: 'Refunded',
     connectingStore: 'Connecting to the shop',
     telegramRequiredTitle: 'Open the shop in Telegram',
     telegramRequiredDescription:
@@ -656,6 +764,34 @@ const messages: Record<AppLanguage, Messages> = {
     expired: 'Expired',
   },
   de: {
+    itemUnavailable:
+      'Der Artikel oder die gewählte Menge ist nicht mehr verfügbar. Aktualisiere den Warenkorb und passe die Menge an.',
+    checkoutConflict:
+      'Dein Warenkorb oder die Lieferbedingungen haben sich geändert. Prüfe die aktualisierten Angaben vor der Bestellung.',
+    loadedProducts: 'Geladene Produkte: {count}',
+    removeItem: 'Artikel entfernen',
+    resumeCheckout: 'Bestellung fortsetzen',
+    retryCheckout: 'Bestellung prüfen und wiederholen',
+    checkoutUncertain:
+      'Das vorherige Ergebnis ist unbekannt. Prüfe es durch Wiederholen der Bestellung. Änderungen am Warenkorb sind vorübergehend gesperrt; es wird keine zweite Bestellung erstellt.',
+    closeCheckoutPrompt:
+      'Bestellung schließen? Deine Angaben bleiben bis zum Schließen der App erhalten.',
+    keepEditing: 'Weiter bearbeiten',
+    orderDetails: 'Bestelldetails',
+    orderState: 'Bestellstatus',
+    orderItems: 'Bestellte Artikel',
+    refresh: 'Aktualisieren',
+    loadMoreOrders: 'Weitere Bestellungen laden',
+    orderUpdatedAt: 'Aktualisiert: {date}',
+    deliveryPending: 'Wartet auf Vorbereitung',
+    deliveryReady: 'Abholbereit',
+    deliveryShipped: 'Versendet',
+    deliveryDelivered: 'Zugestellt',
+    deliveryCanceled: 'Lieferung storniert',
+    paymentPending: 'Zahlung nicht bestätigt',
+    paymentFailed: 'Zahlung fehlgeschlagen',
+    paymentCanceled: 'Zahlung storniert',
+    refunded: 'Erstattet',
     connectingStore: 'Shop wird verbunden',
     telegramRequiredTitle: 'Öffne den Shop in Telegram',
     telegramRequiredDescription:

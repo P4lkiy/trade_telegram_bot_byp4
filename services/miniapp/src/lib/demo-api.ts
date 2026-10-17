@@ -7,6 +7,7 @@ import type {
   CheckoutRequest,
   CheckoutResponse,
   CurrentUser,
+  CustomerOrderDetails,
   DeliveryMethodsResponse,
   OrdersResponse,
   PaymentResponse,
@@ -113,6 +114,8 @@ const deliveryMethods: DeliveryMethodsResponse = {
 export class DemoApi implements StoreApi {
   private cart: Cart = { cart_id: null, items: [] }
   private orders: OrdersResponse = { items: [], limit: 20, offset: 0 }
+  private orderDetails = new Map<string, CustomerOrderDetails>()
+  private checkoutResults = new Map<string, CheckoutResponse>()
   private user: CurrentUser = {
     telegram_user_id: 1,
     access_status: 'no_access',
@@ -193,8 +196,8 @@ export class DemoApi implements StoreApi {
     if (
       !product ||
       !variant ||
-      !variant.is_available ||
-      quantity > variant.available_quantity
+      (quantity > 0 &&
+        (!variant.is_available || quantity > variant.available_quantity))
     ) {
       throw new Error('Этот вариант сейчас недоступен в выбранном количестве')
     }
@@ -240,7 +243,12 @@ export class DemoApi implements StoreApi {
     return structuredClone(deliveryMethods)
   }
 
-  async checkout(payload: CheckoutRequest): Promise<CheckoutResponse> {
+  async checkout(
+    payload: CheckoutRequest,
+    key: string,
+  ): Promise<CheckoutResponse> {
+    const previous = this.checkoutResults.get(key)
+    if (previous) return structuredClone(previous)
     const deliveryMethod = deliveryMethods.items.find(
       (item) => item.id === payload.delivery_method_id,
     )
@@ -277,9 +285,21 @@ export class DemoApi implements StoreApi {
       },
       payment: null,
     })
+    this.orderDetails.set(orderId, {
+      ...this.orders.items[0],
+      items: this.cart.items.map((item) => ({
+        product_variant_id: item.product_variant_id,
+        product_title: item.product_title,
+        variant_title: item.variant_title,
+        quantity: item.quantity,
+        unit_price_amount: item.price_amount,
+        line_total_amount: item.line_total_amount,
+        currency: item.currency,
+      })),
+    })
     await this.clearCart()
 
-    return {
+    const result: CheckoutResponse = {
       id: orderId,
       status: 'pending_review',
       payment_method: payload.payment_method,
@@ -290,10 +310,23 @@ export class DemoApi implements StoreApi {
       reservation_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
       created_at: createdAt,
     }
+    this.checkoutResults.set(key, result)
+    return structuredClone(result)
   }
 
-  async listOrders(): Promise<OrdersResponse> {
-    return structuredClone(this.orders)
+  async listOrders(page = { limit: 20, offset: 0 }): Promise<OrdersResponse> {
+    return {
+      items: structuredClone(
+        this.orders.items.slice(page.offset, page.offset + page.limit),
+      ),
+      ...page,
+    }
+  }
+
+  async getOrder(id: string): Promise<CustomerOrderDetails> {
+    const order = this.orderDetails.get(id)
+    if (!order) throw new Error('Заказ не найден')
+    return structuredClone(order)
   }
 
   async createOrderPayment(orderId: string): Promise<PaymentResponse> {
