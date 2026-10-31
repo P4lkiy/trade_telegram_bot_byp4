@@ -15,6 +15,7 @@ from app.clients.api_gateway import (
     ApiGatewayResponseError,
     ApiGatewayUnavailableError,
 )
+from app.ui.rich_messages import edit_menu
 
 
 def build_actor(user: User) -> AdminActor:
@@ -103,7 +104,8 @@ def register_admin_settings_handlers(
         notifications = callback.data == "admin:settings-notifications"
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 format_notifications(profile)
                 if notifications
                 else format_profile(profile),
@@ -130,7 +132,8 @@ def register_admin_settings_handlers(
             return
         await callback.answer("Настройка сохранена")
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 format_notifications(profile),
                 parse_mode=ParseMode.HTML,
                 reply_markup=settings_keyboard(profile, show_toggle=True),

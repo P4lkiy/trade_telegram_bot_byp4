@@ -3,10 +3,10 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
+from xml.etree.ElementTree import fromstring
 
 import pytest
 from aiogram.enums import ParseMode
-
 from app.clients.api_gateway import (
     AdminActor,
     AdminOrder,
@@ -461,11 +461,12 @@ def test_delivery_status_confirmation_calls_api_and_refreshes_card() -> None:
             api.update_order_delivery_status.await_args.kwargs["order_id"] == order.id
         )
         rendered = callback.message.edit_text.await_args
-        assert "Статус доставки" in rendered.args[0]
+        assert "Статус доставки" in rendered.kwargs["rich_message"].html
         buttons = [
-            button.callback_data
-            for row in rendered.kwargs["reply_markup"].inline_keyboard
-            for button in row
+            button.attrib["data"]
+            for button in fromstring(
+                "<menu>" + rendered.kwargs["rich_message"].html + "</menu>"
+            ).iter("tg-button")
         ]
         assert f"ad:d:q:shipped:{order.id}" in buttons
 
@@ -498,11 +499,12 @@ def test_cash_payment_action_immediately_shows_delivery_button() -> None:
         await perform_order_action(callback, api, order.id, "cash")
 
         buttons = [
-            button.callback_data
-            for row in callback.message.edit_text.await_args.kwargs[
-                "reply_markup"
-            ].inline_keyboard
-            for button in row
+            button.attrib["data"]
+            for button in fromstring(
+                "<menu>"
+                + callback.message.edit_text.await_args.kwargs["rich_message"].html
+                + "</menu>"
+            ).iter("tg-button")
         ]
         assert f"ad:d:q:ready:{order.id}" in buttons
 
@@ -544,13 +546,17 @@ def test_delivery_status_conflict_refreshes_card_without_retrying() -> None:
         await handler(callback)
 
         api.update_order_delivery_status.assert_awaited_once()
-        assert "уже изменился" in callback.message.edit_text.await_args.args[0]
+        assert (
+            "уже изменился"
+            in callback.message.edit_text.await_args.kwargs["rich_message"].html
+        )
         buttons = [
-            button.callback_data
-            for row in callback.message.edit_text.await_args.kwargs[
-                "reply_markup"
-            ].inline_keyboard
-            for button in row
+            button.attrib["data"]
+            for button in fromstring(
+                "<menu>"
+                + callback.message.edit_text.await_args.kwargs["rich_message"].html
+                + "</menu>"
+            ).iter("tg-button")
         ]
         assert not any(button.startswith("ad:d:q:") for button in buttons)
 

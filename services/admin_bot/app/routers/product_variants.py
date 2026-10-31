@@ -31,6 +31,7 @@ from app.clients.media_service import (
 )
 from app.states.product_variants import CreateProductVariant
 from app.ui.admin_menu import MAIN_MENU_TEXT, build_main_menu
+from app.ui.rich_messages import edit_menu, send_menu
 
 MAX_TITLE_LENGTH = 256
 MAX_SKU_LENGTH = 64
@@ -88,6 +89,7 @@ def build_confirmation_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text="✅ Создать вариант",
                     callback_data="admin:variant:confirm",
+                    style="success",
                 )
             ],
             [
@@ -172,7 +174,8 @@ async def edit_callback_message(
 ) -> None:
     await callback.answer()
     if callback.message is not None:
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             text,
             parse_mode=ParseMode.HTML,
             reply_markup=reply_markup,
@@ -352,7 +355,8 @@ def register_product_variant_handlers(
 
         await state.update_data(stock_quantity=stock_quantity)
         await state.set_state(CreateProductVariant.photos)
-        await message.answer(
+        await send_menu(
+            message,
             "<b>Фотографии</b>\nОтправь до "
             f"{max_images} фотографий как обычные фото Telegram. Затем нажми «Предпросмотр».",
             parse_mode=ParseMode.HTML,
@@ -393,7 +397,8 @@ def register_product_variant_handlers(
             }
         )
         await state.update_data(images=images)
-        await message.answer(
+        await send_menu(
+            message,
             f"Фотография добавлена: {len(images)} из {max_images}.",
             reply_markup=build_photo_keyboard(len(images)),
         )
@@ -481,7 +486,7 @@ def register_product_variant_handlers(
             )
         except MediaServiceAuthenticationError:
             await state.update_data(submitting=False)
-            await callback.message.edit_text("Ошибка авторизации media service.")
+            await edit_menu(callback.message, "Ошибка авторизации media service.")
             return
         except (MediaServiceUnavailableError, MediaServiceUploadError):
             for image_url in image_urls:
@@ -494,7 +499,8 @@ def register_product_variant_handlers(
                 ):
                     pass
             await state.update_data(submitting=False)
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "Не удалось загрузить фотографии. Повтори подтверждение позже.",
                 reply_markup=build_confirmation_keyboard(),
             )
@@ -510,7 +516,7 @@ def register_product_variant_handlers(
                 ):
                     pass
             await state.update_data(submitting=False)
-            await callback.message.edit_text("Ошибка авторизации API.")
+            await edit_menu(callback.message, "Ошибка авторизации API.")
             return
         except (ApiGatewayUnavailableError, ApiGatewayResponseError):
             lookup_succeeded = True
@@ -560,21 +566,24 @@ def register_product_variant_handlers(
                         ):
                             pass
                 await state.update_data(submitting=False)
-                await callback.message.edit_text(
+                await edit_menu(
+                    callback.message,
                     "Не удалось подтвердить создание варианта. Проверь каталог и повтори попытку.",
                     reply_markup=build_confirmation_keyboard(),
                 )
                 return
         except (ValueError, TypeError):
             await state.update_data(submitting=False)
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "Не удалось создать вариант. Проверь данные и попробуй ещё раз.",
                 reply_markup=build_confirmation_keyboard(),
             )
             return
 
         await state.clear()
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             "<b>Вариант создан</b>\n\n"
             f"{html.quote(created_variant.title)}\n"
             f"SKU: {html.code(created_variant.sku)}\n"

@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 
 from aiogram import F, Router
+from aiogram.enums import ChatType
 from aiogram.filters import CommandStart
 from aiogram.types import (
     CallbackQuery,
@@ -16,6 +17,7 @@ from app.clients.api_gateway import (
     ApiGatewayError,
     CustomerTelegramUser,
 )
+from app.ui.rich_messages import edit_menu, send_menu
 
 LANGUAGE_LABELS: Mapping[str, str] = {
     "ru": "Русский",
@@ -44,10 +46,13 @@ def create_start_router(
     miniapp_url: str,
 ) -> Router:
     router = Router(name="customer-start")
+    router.message.filter(F.chat.type == ChatType.PRIVATE)
+    router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
 
     @router.message(CommandStart())
     async def handle_start(message: Message) -> None:
-        await message.answer(
+        await send_menu(
+            message,
             "Choose your language / Оберіть мову / Выберите язык / Sprache wählen",
             reply_markup=build_language_keyboard(),
         )
@@ -74,8 +79,9 @@ def create_start_router(
             await callback.answer("Service is temporarily unavailable", show_alert=True)
             return
 
-        if callback.message is not None:
-            await callback.message.edit_text(
+        if isinstance(callback.message, Message):
+            await edit_menu(
+                callback.message,
                 LANGUAGE_SAVED_TEXT[language],
                 reply_markup=build_open_store_keyboard(
                     label=STORE_BUTTON_LABELS[language],
@@ -101,6 +107,7 @@ def build_open_store_keyboard(label: str, miniapp_url: str):
             [
                 InlineKeyboardButton(
                     text=label,
+                    style="success",
                     web_app=WebAppInfo(url=miniapp_url),
                 )
             ]

@@ -23,6 +23,7 @@ from app.clients.api_gateway import (
     ApiGatewayUnavailableError,
 )
 from app.states.admin_workflows import SearchAccessCode
+from app.ui.rich_messages import edit_menu, send_menu
 
 PAGE_SIZE = 10
 
@@ -150,7 +151,8 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>История кодов</b>\nВыберите запись."
                 if page.items
                 else "<b>История кодов</b>\nКодов пока нет.",
@@ -195,7 +197,8 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 format_code_record(record),
                 parse_mode=ParseMode.HTML,
                 reply_markup=code_record_keyboard(record),
@@ -222,7 +225,8 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 f"<b>Отозвать код #{code_id.hex[:8].upper()}?</b>\n"
                 "После отзыва им нельзя будет открыть магазин. Доступ уже активированных клиентов не меняется.",
                 parse_mode=ParseMode.HTML,
@@ -232,6 +236,7 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
                             InlineKeyboardButton(
                                 text="🚫 Подтвердить отзыв",
                                 callback_data=f"ad:c:yes:{code_id}",
+                                style="danger",
                             )
                         ],
                         [
@@ -278,7 +283,8 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
             return
         await callback.answer("Код отозван")
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 format_code_record(record),
                 parse_mode=ParseMode.HTML,
                 reply_markup=code_record_keyboard(record),
@@ -290,7 +296,8 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
         await state.set_state(SearchAccessCode.query)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Поиск кода</b>\nОтправьте код доступа или ID записи.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -310,7 +317,8 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
         await state.clear()
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Коды доступа</b>\nУправление доступом клиентов.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=codes_menu_keyboard(),
@@ -338,7 +346,8 @@ def register_admin_code_handlers(router: Router, api_client: ApiGatewayClient) -
             await message.answer("Код не найден. Попробуйте ещё раз.")
             return
         await state.clear()
-        await message.answer(
+        await send_menu(
+            message,
             format_code_record(record),
             parse_mode=ParseMode.HTML,
             reply_markup=code_record_keyboard(record),

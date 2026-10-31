@@ -44,6 +44,7 @@ from app.routers.product_variant_management import (
 from app.routers.product_variants import register_product_variant_handlers
 from app.states.admin_workflows import CustomAnalytics, EditTrackingNumber, SearchOrder
 from app.ui.admin_menu import MAIN_MENU_TEXT, build_main_menu
+from app.ui.rich_messages import edit_menu, send_menu
 
 ANALYTICS_TIMEZONE = ZoneInfo("Europe/Berlin")
 ORDER_PAGE_SIZE = 10
@@ -203,6 +204,7 @@ def build_access_code_confirmation_keyboard(
             [
                 InlineKeyboardButton(
                     text="✅ Создать код",
+                    style="success",
                     callback_data=f"admin:codes:confirm:{days}:{request_id}",
                 )
             ],
@@ -235,7 +237,8 @@ def build_issued_access_code_keyboard() -> InlineKeyboardMarkup:
 
 
 async def show_main_menu(message: Message) -> None:
-    await message.answer(
+    await send_menu(
+        message,
         MAIN_MENU_TEXT,
         parse_mode=ParseMode.HTML,
         reply_markup=build_main_menu(),
@@ -252,7 +255,8 @@ async def edit_admin_menu(
     if callback.message is None:
         return
 
-    await callback.message.edit_text(
+    await edit_menu(
+        callback.message,
         text,
         parse_mode=ParseMode.HTML,
         reply_markup=reply_markup,
@@ -280,20 +284,23 @@ async def issue_access_code_from_callback(
             request_id=request_id,
         )
     except ApiGatewayAuthenticationError:
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             "Ошибка авторизации внутреннего API. Проверь настройку сервера.",
             reply_markup=build_screen_keyboard((), "access-codes"),
         )
         return
     except (ApiGatewayUnavailableError, ApiGatewayResponseError):
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             "Сервис кодов временно недоступен. Повтори попытку позже.",
             reply_markup=build_screen_keyboard((), "access-codes"),
         )
         return
 
     expires_at = issued_code.expires_at.astimezone(UTC)
-    await callback.message.edit_text(
+    await edit_menu(
+        callback.message,
         "<b>Код доступа создан</b>\n\n"
         f"{html.code(issued_code.access_code)}\n\n"
         f"Действует до: {expires_at:%d.%m.%Y %H:%M UTC}",
@@ -726,6 +733,7 @@ def build_order_details_keyboard(
             [
                 InlineKeyboardButton(
                     text="✅ Принять в обработку",
+                    style="success",
                     callback_data=f"admin:order-action:accept:{order_id}",
                 )
             ]
@@ -736,6 +744,7 @@ def build_order_details_keyboard(
             [
                 InlineKeyboardButton(
                     text="💶 Подтвердить наличную оплату",
+                    style="success",
                     callback_data=f"admin:order-action:cash:{order_id}",
                 )
             ]
@@ -746,6 +755,7 @@ def build_order_details_keyboard(
             [
                 InlineKeyboardButton(
                     text="🚫 Отменить заказ",
+                    style="danger",
                     callback_data=f"admin:order-cancel:{order_id}",
                 )
             ]
@@ -797,6 +807,7 @@ def build_delivery_confirmation_keyboard(
                 InlineKeyboardButton(
                     text=DELIVERY_ACTION_LABELS[next_status],
                     callback_data=f"ad:d:y:{next_status}:{order_id}",
+                    style="success",
                 )
             ],
             [
@@ -814,6 +825,7 @@ def build_order_cancel_confirmation_keyboard(order_id: UUID) -> InlineKeyboardMa
             [
                 InlineKeyboardButton(
                     text="🚫 Да, отменить заказ",
+                    style="danger",
                     callback_data=f"admin:order-cancel-confirm:{order_id}",
                 )
             ],
@@ -1231,7 +1243,8 @@ def create_admin_router(
             await message.answer("Сервис заказов временно недоступен. Повторите позже.")
             return
         await state.clear()
-        await message.answer(
+        await send_menu(
+            message,
             "<b>Результаты поиска</b>\nВыберите заказ."
             if page.items
             else "<b>Результаты поиска</b>\nНичего не найдено.",
@@ -1340,7 +1353,8 @@ def create_admin_router(
             return
         await state.update_data(start_date=raw_date)
         await state.set_state(CustomAnalytics.end_date)
-        await message.answer(
+        await send_menu(
+            message,
             "Введите конечную дату YYYY-MM-DD включительно (не более 366 дней).",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -1378,7 +1392,8 @@ def create_admin_router(
             )
             return
         await state.clear()
-        await message.answer(
+        await send_menu(
+            message,
             format_analytics_overview(
                 title=f"{start_text} — {end_text}", overview=overview
             ),
@@ -1619,7 +1634,8 @@ def create_admin_router(
             ApiGatewayUnavailableError,
             ApiGatewayResponseError,
         ):
-            await message.answer(
+            await send_menu(
+                message,
                 "Трек-номер сохранён. Карточка сейчас недоступна.",
                 reply_markup=InlineKeyboardMarkup(
                     inline_keyboard=[
@@ -1633,7 +1649,8 @@ def create_admin_router(
                 ),
             )
             return
-        await message.answer(
+        await send_menu(
+            message,
             "<b>Трек-номер сохранён</b>\n\n" + format_order_details(updated),
             parse_mode=ParseMode.HTML,
             reply_markup=build_order_details_keyboard(
@@ -1737,7 +1754,8 @@ def create_admin_router(
 
     @router.message(Command("code"))
     async def create_access_code(message: Message) -> None:
-        await message.answer(
+        await send_menu(
+            message,
             "<b>Создать код доступа</b>\nВыберите срок действия.",
             parse_mode=ParseMode.HTML,
             reply_markup=build_access_code_duration_keyboard(),

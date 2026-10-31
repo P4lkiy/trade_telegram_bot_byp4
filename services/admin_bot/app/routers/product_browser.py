@@ -19,6 +19,7 @@ from app.clients.api_gateway import (
     ApiGatewayUnavailableError,
 )
 from app.states.admin_workflows import EditProduct, SearchProduct
+from app.ui.rich_messages import edit_menu, send_menu
 
 MAX_PRODUCT_TITLE_LENGTH = 256
 MAX_PRODUCT_DESCRIPTION_LENGTH = 5_000
@@ -168,6 +169,7 @@ def build_archive_confirmation_keyboard(product_id: UUID) -> InlineKeyboardMarku
                 InlineKeyboardButton(
                     text="🗃️ Да, архивировать",
                     callback_data=f"admin:p:rc:{product_id}",
+                    style="danger",
                 )
             ],
             [
@@ -277,7 +279,8 @@ async def show_product_details(
 
     await callback.answer()
     if callback.message is not None:
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             format_product_details(product, variant_offset=variant_offset),
             parse_mode=ParseMode.HTML,
             reply_markup=build_product_details_keyboard(
@@ -303,7 +306,8 @@ async def update_product_or_show_error(
 
     await callback.answer("Товар обновлён")
     if callback.message is not None:
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             format_product_details(product),
             parse_mode=ParseMode.HTML,
             reply_markup=build_product_details_keyboard(product),
@@ -333,7 +337,8 @@ def register_product_browser_handlers(
             return
         title = "Архив товаров" if page_kind == "archive" else "Результаты поиска"
         await callback.answer()
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             format_product_list(title, page[:PRODUCT_PAGE_SIZE]),
             parse_mode=ParseMode.HTML,
             reply_markup=build_products_keyboard(
@@ -355,7 +360,8 @@ def register_product_browser_handlers(
         if products is None or callback.message is None:
             return
         await callback.answer()
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             format_product_list("Последние 10 товаров", products),
             parse_mode=ParseMode.HTML,
             reply_markup=build_products_keyboard(products),
@@ -401,7 +407,8 @@ def register_product_browser_handlers(
         await state.set_state(SearchProduct.query)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Поиск товара</b>\n\nОтправь часть названия товара.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -434,7 +441,8 @@ def register_product_browser_handlers(
 
         await state.update_data(product_search=query)
         await state.set_state(SearchProduct.results)
-        await message.answer(
+        await send_menu(
+            message,
             format_product_list("Результаты поиска", page[:PRODUCT_PAGE_SIZE]),
             parse_mode=ParseMode.HTML,
             reply_markup=build_products_keyboard(
@@ -481,7 +489,8 @@ def register_product_browser_handlers(
         await state.set_state(EditProduct.title)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Новое название</b>\nОтправь название до 256 символов.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_edit_cancel_keyboard(product_id),
@@ -510,7 +519,8 @@ def register_product_browser_handlers(
             await message.answer("Не удалось обновить товар. Повтори позже.")
             return
         await state.clear()
-        await message.answer(
+        await send_menu(
+            message,
             format_product_details(product),
             parse_mode=ParseMode.HTML,
             reply_markup=build_product_details_keyboard(product),
@@ -530,7 +540,8 @@ def register_product_browser_handlers(
         await state.set_state(EditProduct.description)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Новое описание</b>\nОтправь текст до 5 000 символов или <code>-</code>, чтобы очистить поле.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_edit_cancel_keyboard(product_id),
@@ -568,7 +579,8 @@ def register_product_browser_handlers(
             await message.answer("Не удалось обновить товар. Повтори позже.")
             return
         await state.clear()
-        await message.answer(
+        await send_menu(
+            message,
             format_product_details(product),
             parse_mode=ParseMode.HTML,
             reply_markup=build_product_details_keyboard(product),
@@ -628,7 +640,8 @@ def register_product_browser_handlers(
             return
         await callback.answer("Товар архивирован")
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Товар архивирован</b>\nОн больше не будет виден покупателям, но останется в истории заказов.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -653,7 +666,8 @@ def register_product_browser_handlers(
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Архивировать товар?</b>\n\nПокупатели перестанут видеть его в каталоге. История заказов сохранится.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_archive_confirmation_keyboard(product_id),

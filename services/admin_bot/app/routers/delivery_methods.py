@@ -19,6 +19,7 @@ from app.clients.api_gateway import (
     ApiGatewayUnavailableError,
 )
 from app.states.admin_workflows import CreateDeliveryMethod, EditDeliveryMethod
+from app.ui.rich_messages import edit_menu, send_menu
 
 MAX_DELIVERY_DESCRIPTION_LENGTH = 5_000
 DELIVERY_PAGE_SIZE = 10
@@ -58,7 +59,9 @@ def build_delivery_confirmation_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ Создать метод", callback_data="admin:delivery:confirm"
+                    text="✅ Создать метод",
+                    callback_data="admin:delivery:confirm",
+                    style="success",
                 )
             ],
             [InlineKeyboardButton(text="✖️ Отменить", callback_data="admin:delivery")],
@@ -242,7 +245,8 @@ def register_delivery_method_handlers(
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 format_delivery_method(method),
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_delivery_method_keyboard(method),
@@ -266,7 +270,8 @@ def register_delivery_method_handlers(
         methods = page[:DELIVERY_PAGE_SIZE]
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 format_delivery_methods(
                     "Активные способы доставки"
                     if active
@@ -340,7 +345,8 @@ def register_delivery_method_handlers(
         }
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 f"<b>Изменить способ доставки</b>\n{hints[parts[3]]}",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -405,7 +411,8 @@ def register_delivery_method_handlers(
             )
             return
         await state.clear()
-        await message.answer(
+        await send_menu(
+            message,
             "<b>Изменения сохранены</b>\n\n" + format_delivery_method(updated),
             parse_mode=ParseMode.HTML,
             reply_markup=build_delivery_method_keyboard(updated),
@@ -419,7 +426,8 @@ def register_delivery_method_handlers(
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Тип доставки</b>\nВыберите новый тип.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -482,7 +490,8 @@ def register_delivery_method_handlers(
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Отправить способ доставки в архив?</b>\nНовые клиенты больше не смогут его выбрать.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -491,6 +500,7 @@ def register_delivery_method_handlers(
                             InlineKeyboardButton(
                                 text="🗃️ Подтвердить",
                                 callback_data=f"ad:m:archiveyes:{method_id}",
+                                style="danger",
                             )
                         ],
                         [
@@ -547,7 +557,8 @@ def register_delivery_method_handlers(
         await state.set_state(CreateDeliveryMethod.code)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Код доставки</b>\nНапример: <code>berlin-courier</code>. Только строчные латинские буквы, цифры и дефисы.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -572,7 +583,8 @@ def register_delivery_method_handlers(
 
         await state.update_data(code=code)
         await state.set_state(CreateDeliveryMethod.kind)
-        await message.answer(
+        await send_menu(
+            message,
             "<b>Тип доставки</b>",
             parse_mode=ParseMode.HTML,
             reply_markup=build_delivery_kind_keyboard(),
@@ -593,7 +605,8 @@ def register_delivery_method_handlers(
         await state.set_state(CreateDeliveryMethod.title)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Название</b>\nНапример: Курьер по Берлину.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
@@ -653,7 +666,8 @@ def register_delivery_method_handlers(
         await state.update_data(price_amount=price_amount)
         draft = await state.get_data()
         await state.set_state(CreateDeliveryMethod.confirmation)
-        await message.answer(
+        await send_menu(
+            message,
             format_delivery_draft(draft),
             parse_mode=ParseMode.HTML,
             reply_markup=build_delivery_confirmation_keyboard(),
@@ -692,7 +706,8 @@ def register_delivery_method_handlers(
         await state.clear()
         await callback.answer("Способ доставки создан")
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Способ доставки создан</b>\n\n"
                 f"{html.quote(created.title)}\n"
                 f"Код: {html.code(created.code)}\n"

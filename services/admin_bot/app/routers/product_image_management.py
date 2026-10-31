@@ -26,6 +26,7 @@ from app.clients.media_service import (
     MediaServiceUploadError,
 )
 from app.states.admin_workflows import EditProductImage
+from app.ui.rich_messages import edit_menu, send_menu
 
 
 def parse_id(value: str | None) -> UUID | None:
@@ -125,7 +126,8 @@ def register_product_image_handlers(
         await state.update_data(product_id=str(product_id))
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 manager_text(product),
                 parse_mode=ParseMode.HTML,
                 reply_markup=manager_keyboard(product, max_images),
@@ -161,7 +163,8 @@ def register_product_image_handlers(
         await state.set_state(EditProductImage.add)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Новая фотография</b>\nОтправьте её как обычное фото Telegram.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=cancel_keyboard(product_id),
@@ -181,7 +184,8 @@ def register_product_image_handlers(
         await state.set_state(EditProductImage.replace)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Заменить фотографию</b>\nОтправьте новое фото Telegram.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=cancel_keyboard(product.id),
@@ -306,7 +310,8 @@ def register_product_image_handlers(
         if updated is None:
             await message.answer("Фото сохранено. Откройте товар для просмотра.")
             return
-        await message.answer(
+        await send_menu(
+            message,
             manager_text(updated),
             parse_mode=ParseMode.HTML,
             reply_markup=manager_keyboard(updated, max_images),
@@ -324,7 +329,8 @@ def register_product_image_handlers(
         await state.set_state(EditProductImage.position)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 f"<b>Порядок фотографий</b>\nВведите место от 1 до {len(product.images)}.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=cancel_keyboard(product.id),
@@ -358,7 +364,8 @@ def register_product_image_handlers(
             return
         await state.clear()
         updated = await get_product(product_id)
-        await message.answer(
+        await send_menu(
+            message,
             manager_text(updated)
             if updated
             else "Порядок сохранён. Откройте товар заново.",
@@ -381,7 +388,8 @@ def register_product_image_handlers(
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Удалить фотографию?</b>",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(

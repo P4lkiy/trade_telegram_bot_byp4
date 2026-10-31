@@ -34,6 +34,7 @@ from app.routers.product_variants import (
     parse_stock_quantity,
 )
 from app.states.admin_workflows import EditProductVariant
+from app.ui.rich_messages import edit_menu, send_menu
 
 MAX_STOCK_REASON_LENGTH = 256
 SKU_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,63}$")
@@ -123,6 +124,7 @@ def build_variant_archive_keyboard(
                 InlineKeyboardButton(
                     text="🗃️ Да, архивировать",
                     callback_data=f"admin:v:rc:{variant.id}",
+                    style="danger",
                 )
             ],
             [
@@ -183,7 +185,9 @@ def build_photo_delete_confirmation_keyboard(image_id: UUID) -> InlineKeyboardMa
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🗑️ Да, удалить", callback_data=f"admin:i:dc:{image_id}"
+                    text="🗑️ Да, удалить",
+                    callback_data=f"admin:i:dc:{image_id}",
+                    style="danger",
                 )
             ],
             [InlineKeyboardButton(text="✖️ Отменить", callback_data="admin:i:cancel")],
@@ -243,7 +247,8 @@ async def show_variant_details(
 
     await callback.answer()
     if callback.message is not None:
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             format_variant_details(variant),
             parse_mode=ParseMode.HTML,
             reply_markup=build_variant_keyboard(variant),
@@ -264,7 +269,8 @@ async def send_variant_details(
         await message.answer("Изменение сохранено, но карточка временно недоступна.")
         return
 
-    await message.answer(
+    await send_menu(
+        message,
         format_variant_details(variant),
         parse_mode=ParseMode.HTML,
         reply_markup=build_variant_keyboard(variant),
@@ -284,7 +290,8 @@ async def show_photo_manager(
     await state.update_data(variant_id=str(variant.id))
     await callback.answer()
     if callback.message is not None:
-        await callback.message.edit_text(
+        await edit_menu(
+            callback.message,
             format_photo_manager(variant),
             parse_mode=ParseMode.HTML,
             reply_markup=build_photo_manager_keyboard(variant),
@@ -307,7 +314,8 @@ async def send_photo_manager(
         return
     await state.clear()
     await state.update_data(variant_id=str(variant.id))
-    await message.answer(
+    await send_menu(
+        message,
         format_photo_manager(variant),
         parse_mode=ParseMode.HTML,
         reply_markup=build_photo_manager_keyboard(variant),
@@ -378,7 +386,8 @@ def register_product_variant_management_handlers(
         await state.set_state(EditProductVariant.photo)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Добавить фотографию</b>\nОтправь обычную фотографию Telegram.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_variant_cancel_keyboard(variant_id),
@@ -400,7 +409,8 @@ def register_product_variant_management_handlers(
         await state.set_state(EditProductVariant.replace_photo)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Заменить фотографию</b>\nОтправь новую обычную фотографию Telegram.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_variant_cancel_keyboard(variant_id),
@@ -422,7 +432,8 @@ def register_product_variant_management_handlers(
         await state.set_state(EditProductVariant.image_position)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Новая позиция</b>\nВведи номер фотографии: 1 будет первой.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_variant_cancel_keyboard(variant_id),
@@ -442,7 +453,8 @@ def register_product_variant_management_handlers(
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Удалить фотографию?</b>\nЭто нельзя отменить.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_photo_delete_confirmation_keyboard(image_id),
@@ -545,7 +557,8 @@ def register_product_variant_management_handlers(
         await state.set_state(target_state)
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 prompt,
                 parse_mode=ParseMode.HTML,
                 reply_markup=build_variant_cancel_keyboard(variant_id),
@@ -756,7 +769,8 @@ def register_product_variant_management_handlers(
             return
         await callback.answer()
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Архивировать вариант?</b>\n\n"
                 "Он исчезнет из каталога, но останется в истории заказов.",
                 parse_mode=ParseMode.HTML,
@@ -779,7 +793,8 @@ def register_product_variant_management_handlers(
             return
         await callback.answer("Вариант архивирован")
         if callback.message is not None:
-            await callback.message.edit_text(
+            await edit_menu(
+                callback.message,
                 "<b>Вариант архивирован</b>\nОн больше не будет виден покупателям.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
