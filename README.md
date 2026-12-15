@@ -1,5 +1,7 @@
 # Trade Telegram Bot by P4
 
+![CI](https://github.com/P4lkiy/trade_telegram_bot_byp4/actions/workflows/ci.yml/badge.svg)
+
 Telegram storefront with a FastAPI API Gateway, separate customer and admin
 bots, a Telegram Mini App, media storage, and an asynchronous notifications
 worker.
@@ -25,6 +27,23 @@ Telegram
 
 Services are intentionally separated so bots, the API, media processing, and
 background notifications can be deployed and scaled independently.
+
+## Backend highlights
+
+- Async FastAPI endpoints with typed Pydantic contracts and dependency-based
+  authentication.
+- PostgreSQL persistence with SQLAlchemy models, transactional order creation,
+  stock reservation, and Alembic migrations.
+- Redis-backed FSM state, rate limiting, idempotency, and ARQ notification jobs.
+- Signed service-to-service requests between the bots and API Gateway.
+- Telegram Webhook verification and Mini App `initData` validation at the API
+  boundary.
+- Encrypted delivery PII, cash-order status transitions, and retryable
+  notification outbox processing.
+- Dedicated media service with image limits, resizing, WebP conversion, and
+  private R2 credentials.
+- Isolated CI with dependency advisories, migration drift checks, integration
+  services, full tests, linting, and a production Mini App build.
 
 ## Repository layout
 
