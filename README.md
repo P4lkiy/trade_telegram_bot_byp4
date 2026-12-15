@@ -174,5 +174,6 @@ the current cash-only flow.
 
 - [Mini App development and production notes](services/miniapp/README.md)
 - [API Gateway production security](docs/api-gateway-production-security.md)
+- [Architecture decisions](docs/architecture-decisions.md)
 - [Telegram rich menus](docs/telegram-rich-menus.md)
 - [CI details](docs/ci.md)
