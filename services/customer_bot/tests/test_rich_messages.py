@@ -18,6 +18,7 @@ from aiogram.types import (
     User,
     WebAppInfo,
 )
+
 from app.ui.rich_messages import build_rich_message, edit_menu, send_menu
 
 
@@ -320,6 +321,7 @@ def callback_update(data, *, rich=False, user_id=123):
 def test_language_callback_from_old_or_rich_message_opens_the_same_shop(rich, language):
     async def scenario():
         from aiogram import Dispatcher
+
         from app.handlers.start import STORE_BUTTON_LABELS, create_start_router
 
         api = AsyncMock()
@@ -357,6 +359,7 @@ def test_language_callback_from_old_or_rich_message_opens_the_same_shop(rich, la
 def test_start_sends_four_rich_language_buttons():
     async def scenario():
         from aiogram import Dispatcher
+
         from app.handlers.start import create_start_router
 
         dispatcher = Dispatcher()
@@ -383,6 +386,7 @@ def test_start_sends_four_rich_language_buttons():
 def test_language_api_failure_keeps_menu_for_retry():
     async def scenario():
         from aiogram import Dispatcher
+
         from app.clients.api_gateway import ApiGatewayUnavailableError
         from app.handlers.start import create_start_router
 
@@ -410,6 +414,7 @@ def test_language_api_failure_keeps_menu_for_retry():
 def test_group_start_cannot_send_private_only_web_app_buttons():
     async def scenario():
         from aiogram import Dispatcher
+
         from app.handlers.start import create_start_router
 
         dispatcher = Dispatcher()

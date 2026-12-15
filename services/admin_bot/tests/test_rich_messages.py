@@ -18,6 +18,7 @@ from aiogram.types import (
     User,
     WebAppInfo,
 )
+
 from app.ui.rich_messages import build_rich_message, edit_menu, send_menu
 
 
@@ -317,6 +318,7 @@ def callback_update(data, *, rich=False, user_id=123):
 
 def admin_dispatcher(api):
     from aiogram import Dispatcher
+
     from app.routers.admin import create_admin_router
 
     dispatcher = Dispatcher()

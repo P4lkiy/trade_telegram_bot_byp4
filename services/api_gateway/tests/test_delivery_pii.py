@@ -28,6 +28,17 @@ def test_delivery_pii_round_trip() -> None:
     )
 
 
+def test_decrypts_ciphertext_created_by_previous_cryptography_version() -> None:
+    # Created by cryptography 46 with a public test key and test plaintext.
+    key = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+    ciphertext = (
+        "gAAAAABq5kEvKUMqmMuCxoV3By3kB0TyW62aYXz0-WTx2Hgrt-tlFBSUM-s3"
+        "v6zYnPWmAc-016geU5sXAwvkij-dwCdGZUlqScNytfPymXEPtPWfJ5p_xBg="
+    )
+
+    assert decrypt_delivery_pii(ciphertext, key) == "ci-fixture-address"
+
+
 def test_delivery_pii_rejects_an_invalid_key() -> None:
     with pytest.raises(DeliveryPiiEncryptionKeyError):
         encrypt_delivery_pii(

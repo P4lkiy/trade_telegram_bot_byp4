@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python / ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [admin_bot, customer_bot, media_service]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install service dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/veyro-service"
+          "$RUNNER_TEMP/veyro-service/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/veyro-service/bin/python" -m pip install -e ".[dev]" pip-audit==2.10.1 ruff==0.15.18
+      - name: Check dependencies
+        run: '"$RUNNER_TEMP/veyro-service/bin/python" -m pip check'
+      - name: Lint
+        run: '"$RUNNER_TEMP/veyro-service/bin/python" -m ruff check app tests'
+      - name: Test
+        run: '"$RUNNER_TEMP/veyro-service/bin/python" -m pytest -q'
+      - name: Check Python dependency advisories
+        run: '"$RUNNER_TEMP/veyro-service/bin/python" -m pip_audit --local --progress-spinner off'
+
+  integration:
+    name: API and notifications / PostgreSQL and Redis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: veyro_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d veyro_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:8.10.1-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install API dependencies separately
+        run: |
+          python -m venv "$RUNNER_TEMP/veyro-migrations"
+          "$RUNNER_TEMP/veyro-migrations/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/veyro-migrations/bin/python" -m pip install -e './services/api_gateway[dev]' pip-audit==2.10.1 ruff==0.15.18
+      - name: Apply migrations to the temporary database
+        working-directory: services/api_gateway
+        run: |
+          cp ../../.github/ci/api.env .env
+          "$RUNNER_TEMP/veyro-migrations/bin/python" -m alembic upgrade head
+          "$RUNNER_TEMP/veyro-migrations/bin/python" -m alembic check
+      - name: Check API dependencies
+        working-directory: services/api_gateway
+        run: '"$RUNNER_TEMP/veyro-migrations/bin/python" -m pip check'
+      - name: Lint API
+        working-directory: services/api_gateway
+        run: '"$RUNNER_TEMP/veyro-migrations/bin/python" -m ruff check app tests'
+      - name: Test API with PostgreSQL
+        working-directory: services/api_gateway
+        run: '"$RUNNER_TEMP/veyro-migrations/bin/python" -m pytest -q'
+      - name: Install worker dependencies
+        working-directory: services/notifications_worker
+        run: |
+          python -m venv "$RUNNER_TEMP/veyro-worker"
+          "$RUNNER_TEMP/veyro-worker/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/veyro-worker/bin/python" -m pip install -e ".[dev]" pip-audit==2.10.1 ruff==0.15.18
+      - name: Set up isolated worker settings
+        working-directory: services/notifications_worker
+        run: cp ../../.github/ci/worker.env .env
+      - name: Check dependencies
+        working-directory: services/notifications_worker
+        run: '"$RUNNER_TEMP/veyro-worker/bin/python" -m pip check'
+      - name: Lint
+        working-directory: services/notifications_worker
+        run: '"$RUNNER_TEMP/veyro-worker/bin/python" -m ruff check app tests'
+      - name: Test with PostgreSQL and Redis
+        working-directory: services/notifications_worker
+        run: '"$RUNNER_TEMP/veyro-worker/bin/python" -m pytest -q'
+      - name: Check Python dependency advisories
+        if: always()
+        working-directory: services/notifications_worker
+        run: '"$RUNNER_TEMP/veyro-worker/bin/python" -m pip_audit --local --progress-spinner off'
+      - name: Check API dependency advisories
+        if: always()
+        working-directory: services/api_gateway
+        run: '"$RUNNER_TEMP/veyro-migrations/bin/python" -m pip_audit --local --progress-spinner off'
+
+  miniapp:
+    name: Mini App
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/miniapp
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Install exact lockfile dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Check npm dependency advisories
+        run: npm audit --audit-level=high

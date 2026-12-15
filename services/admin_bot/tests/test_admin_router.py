@@ -7,6 +7,7 @@ from xml.etree.ElementTree import fromstring
 
 import pytest
 from aiogram.enums import ParseMode
+
 from app.clients.api_gateway import (
     AdminActor,
     AdminOrder,
